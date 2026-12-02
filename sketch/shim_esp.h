@@ -44,7 +44,8 @@ extern "C" {
 #define CONFIG_APP_PI_LINK_ENABLE 0
 /* the RL runner (main/Kconfig.projbuild defaults; weights: Linux runs the file's floats) */
 #define CONFIG_APP_POLICY_ENABLE 1
-#define CONFIG_APP_POLICY_ROBOT "sku1"
+#include "board_config.h"
+#define CONFIG_APP_POLICY_ROBOT MPX_POLICY_ROBOT     /* which robot this is: board_config.h */
 #define CONFIG_APP_POLICY_INTERNAL_RESERVE_KB 96
 #define CONFIG_APP_POLICY_TEMP_GUARD 0
 #define CONFIG_APP_POLICY_TEMP_STOP_C 85
@@ -272,15 +273,26 @@ esp_err_t spi_device_transmit(spi_device_handle_t h, spi_transaction_t *t);
 }
 #endif
 
-/* ── stdio files: none on the MCU (tools/port_from_esp.py no_files) ──────── */
+/* ── stdio files: written to Linux ─────────────────────────────────────────
+ * The MCU has no file system. A file opened for writing ("w"/"a") is sent to
+ * Linux as it is written (shim_esp.cpp: mp_file_begin / mp_file_put /
+ * mp_file_end), and python/mcu_link.py keeps it as logs/<its name> in the app
+ * folder; python/esp_api.py serves it (the get-up log, the last run's log).
+ * Opening for reading finds nothing here: Linux has the copy. */
 #include <stdio.h>
-static inline FILE  *mpx_fopen(const char *p, const char *m) { (void)p; (void)m; return NULL; }
-static inline int    mpx_fclose(FILE *f) { (void)f; return 0; }
-static inline int    mpx_fprintf(FILE *f, const char *fmt, ...) { (void)f; (void)fmt; return 0; }
-static inline int    mpx_fputs(const char *s, FILE *f) { (void)s; (void)f; return 0; }
-static inline int    mpx_fputc(int c, FILE *f) { (void)f; return c; }
+#ifdef __cplusplus
+extern "C" {
+#endif
+FILE  *mpx_fopen(const char *p, const char *m);
+int    mpx_fclose(FILE *f);
+int    mpx_fprintf(FILE *f, const char *fmt, ...);
+int    mpx_fputs(const char *s, FILE *f);
+int    mpx_fputc(int c, FILE *f);
+size_t mpx_fwrite(const void *b, size_t s, size_t n, FILE *f);
 static inline size_t mpx_fread(void *b, size_t s, size_t n, FILE *f) { (void)b; (void)s; (void)n; (void)f; return 0; }
-static inline size_t mpx_fwrite(const void *b, size_t s, size_t n, FILE *f) { (void)b; (void)s; (void)n; (void)f; return 0; }
 static inline int    mpx_fflush(FILE *f) { (void)f; return 0; }
+#ifdef __cplusplus
+}
+#endif
 
 #endif

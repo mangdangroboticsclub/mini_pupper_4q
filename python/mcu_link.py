@@ -85,6 +85,10 @@ class McuLink:
         Bridge.provide("mp_gif_want", self._on_gif_want)
         Bridge.provide("mp_nvs_save", self._on_nvs_save)
         Bridge.provide("mp_tj_want", self._on_tj_want)
+        Bridge.provide("mp_file_begin", self._on_file_begin)
+        Bridge.provide("mp_file_put", self._on_file_put)
+        Bridge.provide("mp_file_end", self._on_file_end)
+        self._files = {}
         threading.Thread(target=self._tj_worker, name="tj-rows", daemon=True).start()
         threading.Thread(target=self._boot, name="mcu-boot", daemon=True).start()
 
@@ -93,6 +97,41 @@ class McuLink:
         line = str(line)
         self.mcu_log.append(time.strftime("%H:%M:%S ") + line)
         print("[mcu] " + line, flush=True)
+
+    # files the sketch writes (the run logs: shim_esp.cpp mpx_fopen), kept in logs/
+    LOGS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "logs")
+
+    @classmethod
+    def log_path(cls, mcu_path):
+        """where the sketch's file (e.g. /fs/getup_last.csv) is kept on Linux"""
+        return os.path.join(cls.LOGS, os.path.basename(str(mcu_path)) or "unnamed")
+
+    def _on_file_begin(self, path, mode="w"):
+        try:
+            os.makedirs(self.LOGS, exist_ok=True)
+            dst = self.log_path(path)
+            tmp = dst + ".part"
+            if str(mode) == "a" and os.path.exists(dst):
+                with open(dst, "rb") as a, open(tmp, "wb") as b:
+                    b.write(a.read())
+                self._files[str(path)] = open(tmp, "a")
+            else:
+                self._files[str(path)] = open(tmp, "w")
+        except OSError as e:
+            self.log("could not keep %s: %s" % (path, e))
+
+    def _on_file_put(self, path, text):
+        f = self._files.get(str(path))
+        if f:
+            f.write(str(text))
+
+    def _on_file_end(self, path):
+        f = self._files.pop(str(path), None)
+        if f:
+            f.close()
+            dst = self.log_path(path)
+            os.replace(dst + ".part", dst)
+            self.log("saved %s (%d bytes)" % (os.path.relpath(dst, os.path.dirname(self.LOGS)), os.path.getsize(dst)))
 
     def _on_nvs_save(self, key, typ, value):
         self.nvs.put(str(key), str(typ), bytes(value))
@@ -118,10 +157,13 @@ class McuLink:
 
     def _host_net(self):
         """(ip, hostname) of the board itself, from .host_net in the app folder:
-        the start script (tools/mpx_start.sh) writes it every 10 s from the board's
+        the mpx-wifi service (tools/mpx_wifi.py) writes it every 2 s from the board's
         own `hostname -I` and `hostname`, so it follows a Wi-Fi that comes up late
-        or a new address. ("", "") when there is no such file."""
+        or a new address. ("", "") when there is no such file, or it is older than
+        a minute (the service is not running): then App Lab's HOST_IP is used."""
         try:
+            if time.time() - os.path.getmtime(self.HOST_NET) > 60:
+                return "", ""          # nobody keeps it up to date (mpx-wifi not running): stale
             with open(self.HOST_NET) as f:
                 parts = f.read().split()
         except OSError:
@@ -179,7 +221,7 @@ class McuLink:
         while True:
             try:
                 h = parse_hello(Bridge.call("mp_hello", timeout=3))
-            except Exception as e:     # the sketch is still booting / being flashed
+            except Exception:          # the sketch is still booting / being flashed
                 time.sleep(1.0)
                 continue
             self.hello = h

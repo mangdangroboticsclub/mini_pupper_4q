@@ -104,6 +104,9 @@ def _host_ip():
         return ""
 
 
+GAIT_LISTENERS = []     # fn(mode) for every move the web app starts (voice.py's sounds)
+
+
 def register(app, link, settings, log, extra=()):
     """add the routes to the WebUI's FastAPI app, in front of its static files"""
     stats = SysStats()
@@ -121,11 +124,59 @@ def register(app, link, settings, log, extra=()):
 
     @app.api_route("/v1/robot/{rest:path}", methods=["GET", "POST"])
     async def robot_routes(request: Request, rest: str):
-        return await forward(request, "robot/" + rest)
+        r = await forward(request, "robot/" + rest)
+        if rest == "gait" and request.method == "POST" and r.status_code < 300 and GAIT_LISTENERS:
+            try:
+                mode = json.loads((await request.body()) or b"{}").get("mode", "")
+            except (ValueError, AttributeError):
+                mode = ""
+            for fn in GAIT_LISTENERS:                # voice.py: a bark for a trick
+                try:
+                    fn(mode)
+                except Exception:
+                    pass
+        return r
 
     @app.api_route("/v1/policy", methods=["GET", "POST"])
     async def policy_root(request: Request):
-        return await forward(request, "policy")
+        r = await forward(request, "policy")
+        # "log_file": the last run's log is on Linux now (logs/, the sketch writes it there), not on the MCU
+        if request.method == "GET" and os.path.exists(link.log_path("/fs/rl_last_run.csv")):
+            try:
+                j = json.loads(r.body)
+                if isinstance(j, dict) and j.get("log_file") is False:
+                    j["log_file"] = True
+                    return _json(j, r.status_code)
+            except (ValueError, AttributeError):
+                pass
+        return r
+
+    def _csv_file(path, name):
+        if os.path.exists(path + ".part"):
+            return Response("the log is still being saved, try again in a few seconds",
+                            status_code=400, media_type="text/plain")
+        with open(path, "rb") as f:
+            body = f.read()
+        return Response(body, media_type="text/csv",
+                        headers={"Content-Disposition": 'attachment; filename="%s"' % name,
+                                 "Cache-Control": "no-store"})
+
+    # The get-up log: the sketch sends it to Linux after the run (logs/getup_last.csv)
+    @app.get("/v1/policy/getup_log")
+    async def policy_getup_log(request: Request):
+        path = link.log_path("/fs/getup_last.csv")
+        if os.path.exists(path) or os.path.exists(path + ".part"):
+            return _csv_file(path, "getup_log.csv")
+        return await forward(request, "policy/getup_log")       # the sketch's own answer: "no get-up logged yet"
+
+    # The last run's log: the sketch has it in RAM until a restart, Linux keeps the copy (logs/rl_last_run.csv)
+    @app.get("/v1/policy/log")
+    async def policy_log(request: Request):
+        r = await forward(request, "policy/log")
+        path = link.log_path("/fs/rl_last_run.csv")
+        if r.status_code == 404 and (os.path.exists(path) or os.path.exists(path + ".part")):
+            return _csv_file(path, "rl_walk_log.csv")
+        return r
 
     @app.api_route("/v1/policy/{rest:path}", methods=["GET", "POST"])
     async def policy_routes(request: Request, rest: str):

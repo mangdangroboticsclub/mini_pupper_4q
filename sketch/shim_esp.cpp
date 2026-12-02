@@ -840,3 +840,116 @@ bool mpx_nvs_take_dirty(char *key, size_t keylen, uint8_t *type, uint8_t *v, siz
 }
 
 }  // extern "C"
+
+
+/* ── stdio files: written to Linux (see shim_esp.h) ───────────────────────── */
+#include <Arduino_RouterBridge.h>
+
+namespace {
+
+struct MpxFile {
+    bool   used;
+    char   path[48];
+    char   buf[161];        /* one Bridge message of text (a message is 256 bytes) */
+    size_t n;
+};
+MpxFile      s_files[2];
+Lock         s_files_lock;
+
+void file_flush(MpxFile *f)
+{
+    if (!f->n) return;
+    f->buf[f->n] = 0;
+    if (Bridge.is_started()) Bridge.notify("mp_file_put", String(f->path), String(f->buf));
+    f->n = 0;
+}
+
+void file_put(MpxFile *f, const char *s, size_t len)
+{
+    while (len) {
+        const size_t room = sizeof(f->buf) - 1 - f->n;
+        const size_t k = len < room ? len : room;
+        memcpy(f->buf + f->n, s, k);
+        f->n += k; s += k; len -= k;
+        if (f->n == sizeof(f->buf) - 1) file_flush(f);
+    }
+}
+
+MpxFile *as_file(FILE *f)
+{
+    for (MpxFile &m : s_files)
+        if (reinterpret_cast<FILE *>(&m) == f && m.used) return &m;
+    return nullptr;
+}
+
+}  // namespace
+
+extern "C" FILE *mpx_fopen(const char *p, const char *m)
+{
+    if (!p || !m || (m[0] != 'w' && m[0] != 'a') || !Bridge.is_started()) return nullptr;
+    Guard g(s_files_lock);
+    for (MpxFile &f : s_files) {
+        if (f.used) continue;
+        f.used = true;
+        f.n = 0;
+        snprintf(f.path, sizeof f.path, "%s", p);
+        Bridge.notify("mp_file_begin", String(f.path), String(m[0] == 'a' ? "a" : "w"));
+        return reinterpret_cast<FILE *>(&f);
+    }
+    return nullptr;
+}
+
+extern "C" int mpx_fclose(FILE *fp)
+{
+    Guard g(s_files_lock);
+    MpxFile *f = as_file(fp);
+    if (!f) return EOF;
+    file_flush(f);
+    if (Bridge.is_started()) Bridge.notify("mp_file_end", String(f->path));
+    f->used = false;
+    return 0;
+}
+
+extern "C" int mpx_fprintf(FILE *fp, const char *fmt, ...)
+{
+    char line[256];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    if (n < 0) return n;
+    if (n >= (int)sizeof line) n = sizeof line - 1;
+    Guard g(s_files_lock);
+    MpxFile *f = as_file(fp);
+    if (!f) return -1;
+    file_put(f, line, (size_t)n);
+    return n;
+}
+
+extern "C" int mpx_fputs(const char *s, FILE *fp)
+{
+    Guard g(s_files_lock);
+    MpxFile *f = as_file(fp);
+    if (!f || !s) return EOF;
+    file_put(f, s, strlen(s));
+    return 1;
+}
+
+extern "C" int mpx_fputc(int c, FILE *fp)
+{
+    Guard g(s_files_lock);
+    MpxFile *f = as_file(fp);
+    if (!f) return EOF;
+    const char ch = (char)c;
+    file_put(f, &ch, 1);
+    return c;
+}
+
+extern "C" size_t mpx_fwrite(const void *b, size_t s, size_t n, FILE *fp)
+{
+    Guard g(s_files_lock);
+    MpxFile *f = as_file(fp);
+    if (!f || !b) return 0;
+    file_put(f, static_cast<const char *>(b), s * n);
+    return n;
+}

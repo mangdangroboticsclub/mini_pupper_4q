@@ -72,7 +72,6 @@ class Net:
         return x
 
     def stacked(self):
-        L = self.history
         return np.concatenate([self.frames[:, TERMS[t]:TERMS[t + 1]].reshape(-1) for t in range(6)])
 
     def unstack(self, x):

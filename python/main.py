@@ -23,6 +23,8 @@ from arduino.app_bricks.web_ui import WebUI            # noqa: E402
 
 import display_api                                     # noqa: E402
 import esp_api                                         # noqa: E402
+import camera                                          # noqa: E402
+import voice                                           # noqa: E402
 from mcu_link import McuLink                           # noqa: E402
 from nvs_store import NvsStore                         # noqa: E402
 from policy_net import Policies                        # noqa: E402
@@ -64,7 +66,17 @@ nvs = NvsStore(BASE, log)
 link = McuLink(nvs, log)
 policies = Policies(log)       # the RL networks the sketch asks for (pol_fwd)
 ui = WebUI()
+
+
+def _voice(app):
+    v = voice.register(app, link, log)
+    esp_api.GAIT_LISTENERS.append(v.on_web_gait)
+    camera.PAGE_SCRIPTS.append("/v1/voice/ui.js")
+    camera.PAGE_SCRIPTS.append("/v1/ui/home.js")     # the Camera & voice card (home_ui.js)
+
 esp_api.register(ui.app, link, settings, log,
-                 extra=[lambda app: display_api.register(app, link, log, BASE)])
+                 extra=[lambda app: display_api.register(app, link, log, BASE),
+                        lambda app: camera.register(app, log),      # the camera window (camera.py)
+                        lambda app: _voice(app)])                   # headset sounds + voice commands
 log("web app on port 7000; waiting for the sketch")
 App.run()

@@ -111,6 +111,10 @@ compiles unchanged.
 | RL networks | `policy_net.py`, `policies/*.mpxp` | numpy evaluation |
 | Wi-Fi | `tools/mpx_wifi.py`, `tools/mpx-wifi.service` | client and fallback AP |
 | Autostart | `tools/mpx_start.sh` | starts the app at boot |
+| Camera | `camera.py`, `camera_ui.js`, `tools/setup_camera.sh` | live view, picture settings, photos; the CAMERA0 device-tree fix |
+| Voice and sounds | `voice.py`, `voice_ui.js` | headset sounds, voice commands (Vosk), Hold to talk |
+| Home card | `home_ui.js` | the Camera & voice card on the web app's home screen |
+| Headset | `tools/setup_bt_audio.sh`, `tools/mpx_bt_reconnect.sh`, `tools/mpx-bt.service` | Bluetooth audio setup, pairing, reconnect |
 
 ### Inter-processor interface (Bridge)
 
@@ -198,6 +202,8 @@ Arduino Router Bridge: MsgPack RPC over the internal UART `/dev/ttyHS1`, set to
 6. Calibration and settings live on the board, in `~/ArduinoApps/mpx_unoq/nvs.json`.
    Keep a copy on the PC (`scp arduino@<IP>:/home/arduino/ArduinoApps/mpx_unoq/nvs.json .`)
    and copy it back to a new board before the first start.
+7. Camera (optional, UNO Media Carrier + IMX219 on CAMERA0): see [Camera](#camera-uno-media-carrier-camera0).
+8. Bluetooth headset (optional): see [Headset](#headset-sounds-and-voice-commands).
 
 ## Power-on: the screen and the web app
 
@@ -281,6 +287,12 @@ observation goes over the Bridge.
   caps, rest timer, the display settings (`display.*`), controller scheme.
 - `python/tj_tables.bin`: the TrajOpt / Character tables, streamed to the MCU while
   a move plays.
+- `camera.json`: the picture settings (turn 180 degrees, white balance, colour ...).
+- `photos/`: the photos taken from the web app or by voice.
+- `voice.json`: voice and sound settings. `sounds/`: your own sounds (optional).
+- `.pylibs/`, `models/`: the speech engine and its model, installed from the web app.
+
+None of these are in git (`.gitignore`): they are the board's own.
 
 ## Diagnostics
 
@@ -292,6 +304,9 @@ observation goes over the Bridge.
   board frame; if the daughterboard holds the chip another way, teach it the map with two poses:
   `/unoq/imu/learn?pose=flat` (standing flat, still), then `/unoq/imu/learn?pose=nose_down`
   (back lifted, nose down 30-45 deg). It is saved (`imu.map`); `/unoq/imu/map?m=1,2,3` sets it by hand.
+- `http://<board>:7000/v1/camera/status` - the camera: on/off, frame rate, the last error.
+- `http://<board>:7000/v1/voice/status` - headset, microphone, what it heard, the robot's last answer.
+- `bash tools/setup_camera.sh --check` and `bash tools/setup_bt_audio.sh status` - on the board.
 
 ## Updating from firmware-dev
 
@@ -300,3 +315,101 @@ display, RL, routes, Bosch drivers from its `managed_components`, cJSON kept as 
 is in `sketch/`, the policies into `python/policies/`), and when LVGL
 changes `python tools/vendor_lvgl.py C:\esp\projects\firmware-dev\lvgl`
 (needs gcc). Copy `www/*` into `assets/`.
+
+## Camera (UNO Media Carrier, CAMERA0)
+
+An IMX219 camera (Raspberry Pi Camera v2 type) on the Media Carrier's **CAMERA0**.
+
+**Set up once, on the board:**
+
+1. Enable the camera the official way: `sudo arduino-linux-config`, then
+   UNO Media Carrier, IMX219 on CSI0, 2 lanes. Now `cam -l` lists the imx219, but
+   every capture fails (`dmesg`: `imx219 0-0010: Error writing reg 0x0100: -6`).
+2. Fix the device tree: `bash ~/ArduinoApps/mpx_unoq/tools/setup_camera.sh`.
+   The sensor's reset line (on the carrier's I/O expander) is released too late and
+   its power switch is off while it streams; the script removes the sensor's
+   `reset-gpios` and keeps `cam-pwr-csi0` on (`regulator-always-on`,
+   `regulator-boot-on`) in `/boot/efi/dtb/qcom/qrb2210-arduino-imola.dtb`. It keeps
+   a backup (`.dtb.orig`; `--restore` puts it back) and `--check` tells whether the
+   fix is in.
+3. **Power the board off and on** (unplug it; a reboot can keep the sensor's bad
+   state). Then `cam -c1 -C5` captures 5 frames.
+
+Running `arduino-linux-config` again, or changing the carrier in App Lab, writes the
+device tree again: run `setup_camera.sh` again after it.
+
+**In the web app** (home screen, **Camera & voice** card):
+
+- **Camera** opens the live window: drag it by its title; S / M / L size; the arrow
+  turns the picture 180 degrees (on by default: the camera sits upside down in the
+  head); the gear opens the picture settings (auto white balance, brightness,
+  contrast, colour, warmth, gamma), kept on the robot in `camera.json`.
+- **Photo** takes a picture, kept on the robot in `photos/`; the gallery (View in the
+  message, or Photos in the camera settings) shows, downloads and deletes them.
+- The camera runs only while the window is open (or for a photo) and stops 10 s
+  later: its colour processing runs on the CPU, next to the RL networks.
+
+`python/camera.py` reads `csi:CAMERA0` at 640x480, 15 fps through Arduino's camera
+class (or the same GStreamer `libcamerasrc` pipeline) and encodes one JPEG per frame
+for all viewers: `/v1/camera/stream.mjpg` also plays in VLC or a browser tab, and
+`/v1/camera/snapshot.jpg` is one frame. Only one program can use the camera: stop
+`cam` before opening the window. Bright windows burn out: the settings cannot bring
+that back (that needs the sensor's exposure, not done).
+
+## Headset: sounds and voice commands
+
+The robot plays its sounds on a Bluetooth headset (or the board's jacks) and obeys
+voice commands.
+
+**Set up once, on the board** (as `arduino`, not with sudo):
+
+    bash ~/ArduinoApps/mpx_unoq/tools/setup_bt_audio.sh            # the board, once
+    bash ~/ArduinoApps/mpx_unoq/tools/setup_bt_audio.sh pair       # headset in pairing mode: lists it
+    bash ~/ArduinoApps/mpx_unoq/tools/setup_bt_audio.sh pair <address>
+
+The first line fixes what kept the headset from working on the UNO Q: WirePlumber
+only gives Bluetooth audio to a user with a screen session; the HDMI login screen
+(lightdm) runs its own sound system that takes the headset first; App Lab turns the
+sound system off whenever the robot app stops (the headset dropped at every restart).
+It also installs `mpx-bt`, a service that reconnects the paired headset whenever it
+is switched on. `pair` keeps the pairing key (bonded) and trusts the headset, so no
+pairing mode is needed after that. `status` shows what the board sees.
+
+**In the web app** (home screen, **Camera & voice** card):
+
+- **Hold to talk**: hold the tile, say a command, let go. The phone records it and
+  the robot recognises it. Chrome allows the microphone only on secure pages: once
+  per phone, open `chrome://flags/#unsafely-treat-insecure-origin-as-secure`, add
+  `http://<board>:7000`, set Enabled, Relaunch.
+- **Voice** opens the sheet: the headset, what it heard and what the robot answered,
+  the sound board, the settings, and **Set up speech** (once: installs the speech
+  engine, Vosk, into `.pylibs/` and its English model, ~45 MB, into `models/`).
+- The headset dot on the card is green while the headset is connected.
+
+| Say | The robot |
+|---|---|
+| stop, halt, freeze, enough, wait | stops walking, a move or an RL run |
+| forward, go, come here / back | walks forward 3 s / back 2 s |
+| left, turn left / right, turn right | turns 2 s |
+| stand, stand up / lie down, down, sleep | stands up / lies down (servos off) |
+| sit, paw, give paw / sit up | sits and gives a paw / sits up and claps |
+| dance, shake, bow, dig, look, scratch, scared, jump, spin, push up, wake up | that move |
+| picture, photo, take picture, cheese | takes a photo |
+| speak, hello, good boy, good dog | barks |
+
+A resting robot stands up first. Sounds play on commands, on Quick actions, on low
+battery and from the sound board; your own `sounds/bark.wav`, `happy.wav`,
+`chirp.wav`, `ok.wav`, `confused.wav`, `whine.wav`, `ready.wav`, `whee.wav`,
+`shutter.wav` replace the built-in ones.
+
+**Always listening** (no button, "puppy, sit") needs a microphone on the board, e.g.
+a USB microphone, and the wake word first (puppy, doggy, buddy or robot). The
+headset's own microphone does not work on the UNO Q: in headset mode (HFP) the
+Bluetooth chip sends the call audio to its PCM pins, not to Linux, so there is no
+sound and no microphone. The app keeps the headset in music mode (A2DP), where
+sound works.
+
+`python/voice.py`; settings in `voice.json`; routes under `/v1/voice/`
+(`/v1/voice/test?text=puppy sit` runs a command without a microphone). Moves are
+sent as the web app sends them (compact JSON: the sketch's parser wants
+`"mode":"x"` with no space).

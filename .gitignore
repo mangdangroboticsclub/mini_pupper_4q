@@ -1,4 +1,18 @@
+# Python
 __pycache__/
 *.pyc
 .cache/
+
+# The board's own files, written by the app in its folder (README "Where things are kept")
 nvs.json
+settings.json
+camera.json
+voice.json
+photos/
+sounds/
+models/
+.pylibs/
+logs/
+.host_net
+.mpx_run/
+*.part

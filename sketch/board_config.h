@@ -48,6 +48,14 @@
 #define IMU_BMI270_I2C_ADDR     mpx_bmi270_addr()   /* 0x68 (SDO low), or 0x69 if only that answers */
 #define IMU_BMM150_I2C_ADDR     0x10     /* 7-bit, on the BMI270 aux bus */
 #define IMU_INT1_PIN            3
+/* Which robot this is, for the RL policies ("sku1" / "sku2"): each policy file is
+ * trained on one robot (its header's robot, with that robot's calibration and joint
+ * bounds). The get-up run after a fall is the one made for this robot (getup_sku1.mpxp
+ * for sku1, getup.mpxp for sku2), and the RL page starts on this robot's walk
+ * (sku1v2_recovery / sku2_recovery); the other robot's files can still be picked
+ * there. */
+#define MPX_POLICY_ROBOT        "sku1"
+
 /* The BMI270's mounting on this carrier board, into firmware-dev's ESP board frame
  * (imu_remap.h): out = sign * raw[axis], per output axis x, y, z. This carrier holds
  * the chip turned 180 degrees about y (learned 2026-11-25 with /unoq/imu/learn: standing

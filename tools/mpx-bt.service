@@ -1,0 +1,14 @@
+# Mini Pupper UNO Q: reconnect the paired Bluetooth headset (tools/mpx_bt_reconnect.sh).
+# A user service of arduino (like PipeWire). Install once on the board (README, "Headset"):
+#   mkdir -p ~/.config/systemd/user && cp ~/ArduinoApps/mpx_unoq/tools/mpx-bt.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now mpx-bt
+[Unit]
+Description=Mini Pupper UNO Q: keep the paired Bluetooth headset connected
+
+[Service]
+ExecStart=/bin/sh /home/arduino/ArduinoApps/mpx_unoq/tools/mpx_bt_reconnect.sh
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
