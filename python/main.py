@@ -25,6 +25,7 @@ import display_api                                     # noqa: E402
 import esp_api                                         # noqa: E402
 import camera                                          # noqa: E402
 import voice                                           # noqa: E402
+import face_track                                      # noqa: E402
 from mcu_link import McuLink                           # noqa: E402
 from nvs_store import NvsStore                         # noqa: E402
 from policy_net import Policies                        # noqa: E402
@@ -68,6 +69,11 @@ policies = Policies(log)       # the RL networks the sketch asks for (pol_fwd)
 ui = WebUI()
 
 
+def _face(app):
+    face_track.register(app, camera.CAMERA, link, log)
+    esp_api.MOVE_LISTENERS.append(face_track.stop_for_move)
+
+
 def _voice(app):
     v = voice.register(app, link, log)
     esp_api.GAIT_LISTENERS.append(v.on_web_gait)
@@ -77,6 +83,7 @@ def _voice(app):
 esp_api.register(ui.app, link, settings, log,
                  extra=[lambda app: display_api.register(app, link, log, BASE),
                         lambda app: camera.register(app, log),      # the camera window (camera.py)
+                        lambda app: _face(app),                     # "Look at me" (face_track.py)
                         lambda app: _voice(app)])                   # headset sounds + voice commands
 log("web app on port 7000; waiting for the sketch")
 App.run()

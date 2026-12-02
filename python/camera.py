@@ -91,7 +91,9 @@ class RobotCamera:
         self.quality = quality
         self._cv = threading.Condition()
         self._jpeg = None
+        self._bgr = None
         self._seq = 0
+        self.overlays = []                   # fn(frame): draws on the streamed picture
         self._err = ""
         self._state = "off"
         self._backend = ""
@@ -183,6 +185,12 @@ class RobotCamera:
         with self._cv:
             return self._seq, self._jpeg
 
+    def frame_newer(self, seq, timeout):
+        """the newest picture as a BGR array (after the settings, without overlays), once newer than seq"""
+        with self._cv:
+            self._cv.wait_for(lambda: self._seq != seq or self._state in ("error", "off"), timeout)
+            return self._seq, self._bgr
+
     def wait_newer(self, seq, timeout):
         with self._cv:
             self._cv.wait_for(lambda: self._seq != seq or self._state in ("error", "off"), timeout)
@@ -271,9 +279,18 @@ class RobotCamera:
                     frame = self._process(frame)
                 except Exception as e:          # a bad setting must not stop the picture
                     self._err = "picture settings: %s" % e
-                ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), self.quality])
+                shown = frame
+                if self.overlays:                # e.g. face_track.py's box, on the picture only
+                    shown = frame.copy()
+                    for draw in list(self.overlays):
+                        try:
+                            draw(shown)
+                        except Exception:
+                            pass
+                ok, buf = cv2.imencode(".jpg", shown, [int(cv2.IMWRITE_JPEG_QUALITY), self.quality])
                 if ok:
                     with self._cv:
+                        self._bgr = frame
                         self._jpeg = buf.tobytes()
                         self._seq += 1
                         self._frames += 1

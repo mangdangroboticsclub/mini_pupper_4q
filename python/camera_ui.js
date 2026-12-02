@@ -143,6 +143,8 @@
         <label><input type="checkbox" data-k="rotate180"> Turn 180°</label></div>
       ${SLIDERS.map(([k, label, lo, hi, step]) => `
       <div class="r"><span>${label}</span><input type="range" data-k="${k}" min="${lo}" max="${hi}" step="${step}"><output data-o="${k}"></output></div>`).join("")}
+      <div class="r"><span>Look at me</span><label><input type="checkbox" data-f="flip_x"> flip left/right</label>
+        <label><input type="checkbox" data-f="flip_y"> flip up/down</label></div>
       <div class="r"><button class="mpx-btn" data-a="reset">Reset</button><button class="mpx-btn" data-a="gallery">Photos</button></div>
     </div>`;
   const img = win.querySelector("img");
@@ -194,6 +196,18 @@
       } catch { showMsg("Could not save the setting"); }
     }, now ? 0 : 120);
   }
+  // "Look at me" (face_track.py): if the head turns away from the face, flip that axis
+  async function getFlips() {
+    try {
+      const f = await (await fetch("/v1/face/status", { cache: "no-store" })).json();
+      for (const k of ["flip_x", "flip_y"]) panel.querySelector(`[data-f="${k}"]`).checked = !!f[k];
+    } catch {}
+  }
+  panel.addEventListener("change", (e) => {
+    const k = e.target.dataset && e.target.dataset.f;
+    if (!k) return;
+    fetch("/v1/face", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ [k]: e.target.checked }) }).catch(() => {});
+  });
   panel.addEventListener("input", (e) => {
     const el = e.target;
     if (!el.dataset || !el.dataset.k) return;
@@ -285,7 +299,7 @@
     if (a === "close") close();
     if (a === "size") { prefs.size = { S: "M", M: "L", L: "S" }[prefs.size] || "M"; place(); save(prefs); }
     if (a === "rot") setTune({ rotate180: !tune.rotate180 }, true);
-    if (a === "set") { panel.classList.toggle("open"); setBtn.classList.toggle("on", panel.classList.contains("open")); place(); }
+    if (a === "set") { panel.classList.toggle("open"); setBtn.classList.toggle("on", panel.classList.contains("open")); place(); getFlips(); }
     if (a === "photo") photo();
     if (a === "gallery") gallery();
     if (a === "reset") {

@@ -105,6 +105,7 @@ def _host_ip():
 
 
 GAIT_LISTENERS = []     # fn(mode) for every move the web app starts (voice.py's sounds)
+MOVE_LISTENERS = []     # fn(why) when the web app moves the robot: moves, sticks, look (face_track.py)
 
 
 def register(app, link, settings, log, extra=()):
@@ -125,6 +126,12 @@ def register(app, link, settings, log, extra=()):
     @app.api_route("/v1/robot/{rest:path}", methods=["GET", "POST"])
     async def robot_routes(request: Request, rest: str):
         r = await forward(request, "robot/" + rest)
+        if (rest in ("gait", "joy") and request.method == "POST") or rest in ("look", "attitude"):
+            for fn in MOVE_LISTENERS:                # face_track.py lets go of the head
+                try:
+                    fn("web " + rest)
+                except Exception:
+                    pass
         if rest == "gait" and request.method == "POST" and r.status_code < 300 and GAIT_LISTENERS:
             try:
                 mode = json.loads((await request.body()) or b"{}").get("mode", "")

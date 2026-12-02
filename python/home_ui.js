@@ -4,7 +4,8 @@
  * (copied from its Quick actions card at run time, so it matches the app and keeps
  * matching after an update): Camera (the live window), Photo (a picture kept on
  * the robot), Hold to talk (the phone's microphone, recognised on the robot) and
- * Voice (headset, sounds, settings). It is put back whenever the app redraws its
+ * Voice (headset, sounds, settings), Look at me (the head
+ * follows the face it sees: face_track.py). It is put back whenever the app redraws its
  * home screen. Needs camera_ui.js (window.mpxCamera, mpxUI) and voice_ui.js (mpxVoice).
  */
 (() => {
@@ -17,6 +18,7 @@
     photo: '<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="M20.5 15.5l-4.8-4.8L6 19"/>',
     talk: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/>',
     voice: '<path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="13.5" width="4.5" height="6.5" rx="2"/><rect x="16.5" y="13.5" width="4.5" height="6.5" rx="2"/>',
+    face: '<path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><circle cx="9.5" cy="10.5" r=".9" fill="#111"/><circle cx="14.5" cy="10.5" r=".9" fill="#111"/><path d="M9.5 14.5a3.5 3.5 0 0 0 5 0"/>',
   };
   const svg = (k) => `<svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="#111" stroke-width="1.8"
     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[k]}</svg>`;
@@ -25,6 +27,7 @@
     { id: "photo", label: "Photo", icon: "photo" },
     { id: "talk", label: "Hold to talk", icon: "talk" },
     { id: "voice", label: "Voice", icon: "voice" },
+    { id: "face", label: "Look at me", icon: "face" },
   ];
 
   const style = document.createElement("style");
@@ -79,6 +82,16 @@
     sec.querySelector('[data-t="cam"]').addEventListener("click", () => window.mpxCamera && window.mpxCamera.toggle());
     sec.querySelector('[data-t="photo"]').addEventListener("click", () => window.mpxCamera && window.mpxCamera.photo());
     sec.querySelector('[data-t="voice"]').addEventListener("click", () => window.mpxVoice && window.mpxVoice.open());
+    sec.querySelector('[data-t="face"]').addEventListener("click", async () => {
+      try {
+        const want = !(face && face.on);
+        face = await (await fetch("/v1/face", { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ on: want }) })).json();
+        update();
+        if (window.mpxUI) window.mpxUI.toast(want ? (face.error ? "Look at me: " + face.error : "Looking at faces \u2014 open Camera to see what it sees") : "Stopped looking at faces");
+        if (want) setTimeout(faceStatus, 1500);
+      } catch { window.mpxUI && window.mpxUI.toast("Robot not reachable"); }
+    });
     const talk = sec.querySelector('[data-t="talk"]');
     talk.addEventListener("pointerdown", (e) => {
       e.preventDefault();
@@ -97,8 +110,21 @@
     talk.addEventListener("contextmenu", (e) => e.preventDefault());
   }
 
+  let face = null, faceErr = "";
+  async function faceStatus() {
+    try { face = await (await fetch("/v1/face/status", { cache: "no-store" })).json(); } catch { return; }
+    const err = face && !face.on ? face.error || "" : "";
+    if (err && err !== faceErr && window.mpxUI) window.mpxUI.toast("Look at me: " + err);   // once per new error
+    faceErr = err;
+    update();
+  }
+
   function update() {
     if (!card || !card.isConnected) return;
+    const fb = card.querySelector('[data-t="face"]');
+    fb.classList.toggle("mpx-on", !!(face && face.on));
+    fb.querySelector("span:last-child").textContent = !(face && face.on) ? "Look at me"
+      : face.error && face.error.startsWith("installing") ? "Setting up\u2026" : face.face ? "Sees you" : "Looking\u2026";
     const camOn = window.mpxCamera && window.mpxCamera.isOpen();
     card.querySelector('[data-t="cam"]').classList.toggle("mpx-on", !!camOn);
     const s = window.mpxVoice && window.mpxVoice.status();
@@ -128,5 +154,6 @@
   window.mpxUI && window.mpxUI.onChange(update);
   window.mpxVoice && window.mpxVoice.onChange(() => update());
   setInterval(update, 2000);
+  setInterval(() => { if (card && card.isConnected && document.visibilityState === "visible") faceStatus(); }, 1500);
   ensure();
 })();

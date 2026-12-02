@@ -112,6 +112,8 @@ compiles unchanged.
 | Wi-Fi | `tools/mpx_wifi.py`, `tools/mpx-wifi.service` | client and fallback AP |
 | Autostart | `tools/mpx_start.sh` | starts the app at boot |
 | Camera | `camera.py`, `camera_ui.js`, `tools/setup_camera.sh` | live view, picture settings, photos; the CAMERA0 device-tree fix |
+| Look at me | `face_track.py`, `face/` (YuNet, MIT) | the head follows the face it sees |
+| On-demand packages | `pylibs.py` | installs vosk / onnxruntime into `.pylibs/` when first needed |
 | Voice and sounds | `voice.py`, `voice_ui.js` | headset sounds, voice commands (Vosk), Hold to talk |
 | Home card | `home_ui.js` | the Camera & voice card on the web app's home screen |
 | Headset | `tools/setup_bt_audio.sh`, `tools/mpx_bt_reconnect.sh`, `tools/mpx-bt.service` | Bluetooth audio setup, pairing, reconnect |
@@ -289,8 +291,10 @@ observation goes over the Bridge.
   a move plays.
 - `camera.json`: the picture settings (turn 180 degrees, white balance, colour ...).
 - `photos/`: the photos taken from the web app or by voice.
+- `face.json`: Look at me's flip settings.
 - `voice.json`: voice and sound settings. `sounds/`: your own sounds (optional).
-- `.pylibs/`, `models/`: the speech engine and its model, installed from the web app.
+- `.pylibs/`, `models/`: the speech engine (vosk) and its model, and the face engine
+  (onnxruntime), installed from the web app when first used.
 
 None of these are in git (`.gitignore`): they are the board's own.
 
@@ -306,6 +310,7 @@ None of these are in git (`.gitignore`): they are the board's own.
   (back lifted, nose down 30-45 deg). It is saved (`imu.map`); `/unoq/imu/map?m=1,2,3` sets it by hand.
 - `http://<board>:7000/v1/camera/status` - the camera: on/off, frame rate, the last error.
 - `http://<board>:7000/v1/voice/status` - headset, microphone, what it heard, the robot's last answer.
+- `http://<board>:7000/v1/face/status` - Look at me: on, sees a face, the head's yaw / pitch, detections per second.
 - `bash tools/setup_camera.sh --check` and `bash tools/setup_bt_audio.sh status` - on the board.
 
 ## Updating from firmware-dev
@@ -348,6 +353,19 @@ device tree again: run `setup_camera.sh` again after it.
   message, or Photos in the camera settings) shows, downloads and deletes them.
 - The camera runs only while the window is open (or for a photo) and stops 10 s
   later: its colour processing runs on the CPU, next to the RL networks.
+
+**Look at me** (the tile, or say "look at me" / "watch me"): the robot turns its
+head (body yaw up to 30 degrees, pitch up to 20) to the face it sees and keeps it in
+the middle of the picture; move around and it follows. No face for 1.5 s: it looks
+straight ahead again. It lets go at once when anything else moves the robot (the
+sticks, a Quick action, a voice command, "stop"). Open Camera to see the face it
+follows (yellow box). If the head turns away from your face, tick "flip left/right"
+or "flip up/down" under the camera's gear. `python/face_track.py` runs YuNet, OpenCV's
+small face detector (`python/face/`, MIT licence, ~230 KB), on a 320x240 copy of the
+picture about 10 times a second, and steers the same look as the web app's POSE
+stick (`/v1/robot/look`). The UNO Q's OpenCV has no dnn module, so YuNet runs through
+onnxruntime, installed into `.pylibs/` the first time Look at me starts (~25 MB, once;
+the tile says "Setting up..."); where OpenCV has dnn it is used directly.
 
 `python/camera.py` reads `csi:CAMERA0` at 640x480, 15 fps through Arduino's camera
 class (or the same GStreamer `libcamerasrc` pipeline) and encodes one JPEG per frame
@@ -395,6 +413,7 @@ pairing mode is needed after that. `status` shows what the board sees.
 | sit, paw, give paw / sit up | sits and gives a paw / sits up and claps |
 | dance, shake, bow, dig, look, scratch, scared, jump, spin, push up, wake up | that move |
 | picture, photo, take picture, cheese | takes a photo |
+| look at me, watch me | the head follows your face (Look at me) |
 | speak, hello, good boy, good dog | barks |
 
 A resting robot stands up first. Sounds play on commands, on Quick actions, on low

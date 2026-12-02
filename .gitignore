@@ -7,10 +7,11 @@ __pycache__/
 nvs.json
 settings.json
 camera.json
+face.json
 voice.json
 photos/
 sounds/
-models/
+/models/
 .pylibs/
 logs/
 .host_net

@@ -33,9 +33,7 @@ import math
 import os
 import queue
 import re
-import shutil
 import subprocess
-import sys
 import threading
 import time
 import urllib.request
@@ -49,6 +47,7 @@ try:
 except Exception:               # not in the container: status says so
     alsaaudio = None
 
+import pylibs                   # vosk lives in .pylibs/, installed from the web app (Set up speech)
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
 
@@ -57,10 +56,6 @@ APP = os.path.dirname(HERE)
 SETTINGS = os.path.join(APP, "voice.json")
 SOUNDS_DIR = os.path.join(APP, "sounds")
 MODELS_DIR = os.path.join(APP, "models")
-LIBS_DIR = os.path.join(APP, ".pylibs")     # vosk, installed from the web app (not requirements.txt:
-                                            # a failed install there would stop the whole robot app)
-if os.path.isdir(LIBS_DIR) and LIBS_DIR not in sys.path:
-    sys.path.append(LIBS_DIR)
 MODEL_NAME = "vosk-model-small-en-us-0.15"
 MODEL_URL = "https://alphacephei.com/vosk/models/%s.zip" % MODEL_NAME
 RATE = 16000
@@ -72,6 +67,7 @@ RATE = 16000
 #   "rest"/"wake" lie down (servos off) / stand up (POST /v1/robot/power)
 #   "stop"       stop walking or a move
 #   "photo"      take a picture with the camera (photos/ in the app folder)
+#   "face"       turn the head to the face it sees, and keep doing so (face_track.py)
 #   None         only the sound
 COMMANDS = [
     (("stop",),             ("stop", 0, "chirp")),
@@ -108,6 +104,8 @@ COMMANDS = [
     (("jump",),             ("jump", 0, "happy")),
     (("spin",),             ("chase", 0, "happy")),
     (("push", "up"),        ("pushup", 0, "ok")),
+    (("look", "at", "me"),  ("face", 0, "chirp")),
+    (("watch", "me"),       ("face", 0, "chirp")),
     (("picture",),          ("photo", 0, "shutter")),
     (("take", "picture"),   ("photo", 0, "shutter")),
     (("photo",),            ("photo", 0, "shutter")),
@@ -489,6 +487,18 @@ class RobotVoice:
         if what == "photo":
             threading.Thread(target=self._photo, daemon=True).start()
             return
+        try:
+            import face_track                    # any other command: the head is not the tracker's now
+            if what == "face":
+                if not self.cfg["moves"]:
+                    self.state["robot"] = "moves are off in the settings"
+                elif face_track.TRACKER is not None:
+                    face_track.TRACKER.start()
+                    self.state["robot"] = "looking at faces"
+                return
+            face_track.stop_for_move("stop" if what == "stop" else "voice")
+        except ImportError:
+            pass
         if not self.cfg["moves"]:
             self.log("voice: '%s' (moves are off)" % said)
             self.state["robot"] = "moves are off in the settings"
@@ -603,33 +613,13 @@ class RobotVoice:
         return "ready" if os.path.isdir(os.path.join(self._model_path(), "am")) else "missing"
 
     def _install_vosk(self, st):
-        if _have("vosk"):
+        if pylibs.have("vosk"):
             return True
         st["step"] = "installing the speech engine (vosk)"
-        os.makedirs(LIBS_DIR, exist_ok=True)
-        tries = []
-        if shutil.which("uv"):
-            tries.append(["uv", "pip", "install", "--python", sys.executable, "--target", LIBS_DIR, "vosk"])
-        tries.append([sys.executable, "-m", "pip", "install", "--target", LIBS_DIR, "vosk"])
-        err = ""
-        for cmd in tries:
-            try:
-                r = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
-                if r.returncode == 0:
-                    if LIBS_DIR not in sys.path:
-                        sys.path.append(LIBS_DIR)
-                    import importlib
-                    importlib.invalidate_caches()
-                    if _have("vosk"):
-                        self.log("voice: vosk installed")
-                        return True
-                err = (r.stderr or r.stdout).strip().splitlines()[-1:] or ["failed"]
-                err = err[0][:200]
-            except Exception as e:
-                err = str(e)[:200]
-        st["error"] = "could not install vosk: %s" % err
-        self.log("voice: " + st["error"])
-        return False
+        ok, err = pylibs.install("vosk", "vosk", lambda m: self.log("voice: " + m))
+        if not ok:
+            st["error"] = err
+        return ok
 
     def download_model(self):
         """set up listening: install vosk, download the speech model (once, ~45 MB)"""
@@ -905,7 +895,7 @@ class RobotVoice:
         s["model"] = self._model_state()
         s["armed"] = bool(s["armed"] and time.monotonic() < s["armed"])
         s["settings"] = self.cfg
-        s["vosk"] = _have("vosk")
+        s["vosk"] = pylibs.have("vosk")
         s["alsa"] = alsaaudio is not None
         s["commands"] = [" ".join(p) for p, _ in COMMANDS]
         s["wake_words"] = WAKE_WORDS
@@ -913,14 +903,6 @@ class RobotVoice:
         s["custom_sounds"] = sorted(f[:-4] for f in os.listdir(SOUNDS_DIR) if f.endswith(".wav")) \
             if os.path.isdir(SOUNDS_DIR) else []
         return s
-
-
-def _have(mod):
-    try:
-        __import__(mod)
-        return True
-    except Exception:
-        return False
 
 
 def register(app, link, log):
