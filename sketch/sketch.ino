@@ -27,6 +27,7 @@
  * ESP httpd task has (the Servo Studio dump builds a ~900-byte reply). */
 #define UPDATE_THREAD_STACK_SIZE 12288
 #include <Arduino_RouterBridge.h>
+#include <zephyr/drivers/hwinfo.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -95,6 +96,21 @@ String mp_hello()
              (unsigned long)display_hw_frames(), mpx_gif_loaded(),
              (unsigned long)heap_caps_get_largest_free_block(0));
     return String(b);
+}
+
+String mp_hw_id()
+{
+    uint8_t uid[12];
+    const ssize_t got = hwinfo_get_device_id(uid, sizeof uid);
+    if (got != (ssize_t)sizeof uid) return "";
+    static const char hex[] = "0123456789abcdef";
+    char text[sizeof uid * 2 + 1];
+    for (size_t i = 0; i < sizeof uid; ++i) {
+        text[i * 2] = hex[uid[i] >> 4];
+        text[i * 2 + 1] = hex[uid[i] & 15];
+    }
+    text[sizeof uid * 2] = '\0';
+    return String(text);
 }
 
 /* method, uri (path?query), body -> "status|content-type|total|inline"
@@ -297,6 +313,7 @@ void setup()
     wait_for_router();                 /* returns once the router on Linux answers */
     Bridge.begin(MPX_BRIDGE_BAUD);
     display_hw_boot_status("Linux is up - waiting for the robot app");
+    Bridge.provide("mp_hw_id", mp_hw_id);
     Bridge.provide("mp_hello", mp_hello);
     Bridge.provide("mp_imu", mp_imu);
     Bridge.provide("mp_imu_map", mp_imu_map);

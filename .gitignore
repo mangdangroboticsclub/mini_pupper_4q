@@ -16,4 +16,6 @@ sounds/
 logs/
 .host_net
 .mpx_run/
+/.identity/
+/docs/
 *.part

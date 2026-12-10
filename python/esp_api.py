@@ -27,6 +27,7 @@ from fastapi import Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, Response
 
 
+
 def _json(obj, status=200):
     return JSONResponse(obj, status_code=status, headers={"Cache-Control": "no-store"})
 
@@ -108,7 +109,7 @@ GAIT_LISTENERS = []     # fn(mode) for every move the web app starts (voice.py's
 MOVE_LISTENERS = []     # fn(why) when the web app moves the robot: moves, sticks, look (face_track.py)
 
 
-def register(app, link, settings, log, extra=()):
+def register(app, link, settings, log, extra=(), identity=None):
     """add the routes to the WebUI's FastAPI app, in front of its static files"""
     stats = SysStats()
     before = list(app.router.routes)
@@ -302,6 +303,12 @@ def register(app, link, settings, log, extra=()):
     @app.get("/v1/system/stats")
     async def system_stats():
         return _json(await asyncio.to_thread(stats.json))
+
+    @app.get("/v1/gateway/config")
+    async def gateway_config():
+        if identity is None:
+            return _json({"ok": False, "error": "invalid_cloud_config"}, status=503)
+        return _json(identity.status())
 
     @app.get("/v1/agent/permissions")
     async def perms_get():

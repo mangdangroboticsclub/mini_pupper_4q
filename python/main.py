@@ -6,7 +6,8 @@ it calls are answered by esp_api.py; the robot and Servo Studio ones by the sket
 
 Files in the app folder:
   nvs.json        what the ESP kept in NVS: calibration, config, current caps
-  settings.json   this app's own settings
+  settings.json   this app's own settings, including cloud.url / cloud.enroll
+  .identity/      the software-backed robot identity (never serve or publish it)
   display/        the GIFs you added on the Display page (the built-in ones: python/display_gifs)
 """
 import collections
@@ -29,6 +30,7 @@ import face_track                                      # noqa: E402
 from mcu_link import McuLink                           # noqa: E402
 from nvs_store import NvsStore                         # noqa: E402
 from policy_net import Policies                        # noqa: E402
+from identity import DEFAULT_CLOUD_URL, EnrollmentService, IdentityError, IdentityManager  # noqa: E402
 
 BASE = os.path.dirname(HERE)
 
@@ -67,6 +69,24 @@ nvs = NvsStore(BASE, log)
 link = McuLink(nvs, log)
 policies = Policies(log)       # the RL networks the sketch asks for (pol_fwd)
 ui = WebUI()
+identity_manager = None
+enrollment = None
+try:
+    cloud = settings.get("cloud", {})
+    if not isinstance(cloud, dict):
+        raise IdentityError("cloud settings must be an object")
+    cloud_url = os.environ.get("MPX_CLOUD_URL", cloud.get("url", DEFAULT_CLOUD_URL))
+    enroll_enabled = os.environ.get("MPX_ENROLL", "").lower() in ("1", "true", "yes") or bool(cloud.get("enroll", False))
+    identity_manager = IdentityManager(
+        link,
+        BASE,
+        cloud_url=cloud_url,
+        app_version=os.environ.get("MPX_APP_VERSION", "mpx-unoq/1"),
+        log=log,
+    )
+    enrollment = EnrollmentService(identity_manager, enabled=enroll_enabled, log=log)
+except (IdentityError, ValueError):
+    log("cloud identity configuration is invalid; enrollment is disabled")
 
 
 def _face(app):
@@ -82,6 +102,9 @@ esp_api.register(ui.app, link, settings, log,
                  extra=[lambda app: display_api.register(app, link, log, BASE),
                         lambda app: camera.register(app, log),      # the camera window (camera.py)
                         lambda app: _face(app),                     # "Look at me" (face_track.py)
-                        lambda app: _voice(app)])                   # headset sounds + voice commands
+                        lambda app: _voice(app)],                   # headset sounds + voice commands
+                 identity=identity_manager)
+if enrollment is not None:
+    enrollment.start()
 log("web app on port 7000; waiting for the sketch")
 App.run()

@@ -321,3 +321,10 @@ class McuLink:
 
     def imu_map(self, a, b, c):
         return bool(Bridge.call("mp_imu_map", int(a), int(b), int(c), timeout=3))
+
+    def hardware_uid(self):
+        text = str(Bridge.call("mp_hw_id", timeout=3)).strip()
+        raw = bytes.fromhex(text)
+        if len(raw) != 12:
+            raise ValueError("MCU returned no 96-bit hardware UID")
+        return raw

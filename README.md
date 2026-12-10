@@ -318,6 +318,27 @@ None of these are in git (`.gitignore`): they are the board's own.
 
 The Svelte 5 / Vite source is in `web/`, initially imported from `md-mpx-dog/pwa-claw` at commit `143dbb5f561a78e7f757b90d595250a4b1d69a97`. See `web/README.md` for provenance and commands. Run `npm ci`, `npm test`, and `npm run build` in that directory; `ROBOT_HOST=<board-ip>:7000 npm run dev` starts the development server against a robot. The build replaces `assets/` with the current 4q production app for the next normal app deployment.
 
+## Robot identity and cloud enrollment
+
+`python/identity.py` reads the STM32U585 UID through the sketch's `mp_hw_id` Bridge method, derives a compatible `MPX-…` robot ID, and keeps an independently generated AES root secret in the mode-`0600` `.identity/identity.json` file. This is software-backed storage, not an eFuse equivalent: protect and back up that directory, and never copy it into a public image or support bundle.
+
+Enrollment is **disabled by default**. To enable it after validating the target cloud, merge this into `settings.json` and restart the app:
+
+```json
+{
+  "cloud": {
+    "url": "http://api.mangdang.org",
+    "enroll": true
+  }
+}
+```
+
+For a development/staging endpoint, set its origin in `cloud.url`. The equivalent environment overrides are `MPX_CLOUD_URL` and `MPX_ENROLL=1`. The app then posts the RSA-sealed key to `/v1/provisioning/enroll` and reports non-secret status at `http://<board>:7000/v1/gateway/config`. A changed-key `409` is an identity conflict, not a successful enrollment.
+
+The current sketch containing `mp_hw_id` must be compiled and flashed before identity provisioning can read the UID. Do not enable production enrollment until the target gateway's acceptance of the truthful Uno Q MAC/security fields has been verified in staging.
+
+The Store's `/v1/marketplace/*` routes proxy the configured gateway with the enrolled robot ID where required. Catalog, tags, assignments, checkout/orders, and bounded RL artifact downloads use the ESP-compatible mappings. Move-skill Lua installation is not implemented; preview relay and the robot-hosted RL install job remain separate work items.
+
 ## Updating from firmware-dev
 
 On the PC: `python tools/port_from_esp.py C:\esp\projects\firmware-dev` (robot,
