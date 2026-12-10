@@ -12,6 +12,7 @@ ESP route shapes where the Uno Q backend provides them. Here they are answered a
                               .mpx_run/wifi_state.json. No "pi" object in status:
                               this robot has no Raspberry Pi link
   /v1/system/stats            Linux CPU and memory, in sys_monitor.cc's shape
+  /v1/marketplace/*           fixed-host Store proxy, including robot ownership and RL artifacts
   /v1/agent/permissions       kept, as on the ESP
   /v1/chat/ui (WebSocket)     encrypted cloud chat when enabled; the unavailable local
                               Pupper agent and legacy Lua commands return explicit errors
@@ -29,6 +30,7 @@ from fastapi import Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, Response
 
 from cloud_chat import CloudChatError
+from marketplace import MarketplaceProxy
 
 
 def _json(obj, status=200):
@@ -115,6 +117,7 @@ MOVE_LISTENERS = []     # fn(why) when the web app moves the robot: moves, stick
 def register(app, link, settings, log, extra=(), identity=None, cloud_chat=None):
     """add the routes to the WebUI's FastAPI app, in front of its static files"""
     stats = SysStats()
+    marketplace_proxy = MarketplaceProxy(identity) if identity is not None else None
     before = list(app.router.routes)
 
     async def forward(request: Request, path: str):
@@ -306,6 +309,21 @@ def register(app, link, settings, log, extra=(), identity=None, cloud_chat=None)
     @app.get("/v1/system/stats")
     async def system_stats():
         return _json(await asyncio.to_thread(stats.json))
+
+    @app.api_route("/v1/marketplace/{rest:path}", methods=["GET", "POST", "PATCH", "DELETE"])
+    async def marketplace_routes(request: Request, rest: str):
+        if marketplace_proxy is None:
+            return _json({"ok": False, "error": "invalid_cloud_config"}, status=503)
+        body = await request.body()
+        status, content_type, response_body = await asyncio.to_thread(
+            marketplace_proxy.request, request.method, rest, request.url.query, body,
+        )
+        return Response(
+            content=response_body,
+            status_code=status,
+            media_type=content_type,
+            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+        )
 
     @app.get("/v1/gateway/config")
     async def gateway_config():

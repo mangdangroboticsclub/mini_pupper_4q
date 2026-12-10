@@ -339,6 +339,8 @@ Cloud chat is separately **disabled by default**. After staging enrollment has b
 
 The current sketch containing `mp_hw_id` must be compiled and flashed before identity provisioning can read the UID. Do not enable production enrollment or chat until the target gateway's acceptance of the truthful Uno Q MAC/security fields has been verified in staging.
 
+The Store's `/v1/marketplace/*` routes proxy the configured gateway with the enrolled robot ID where required. Catalog, tags, assignments, checkout/orders, and bounded RL artifact downloads use the ESP-compatible mappings. Move-skill Lua installation is not implemented; preview relay and the robot-hosted RL install job remain separate work items.
+
 ## Updating from firmware-dev
 
 On the PC: `python tools/port_from_esp.py C:\esp\projects\firmware-dev` (robot,
