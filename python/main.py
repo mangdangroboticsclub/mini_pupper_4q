@@ -77,8 +77,6 @@ def _face(app):
 def _voice(app):
     v = voice.register(app, link, log)
     esp_api.GAIT_LISTENERS.append(v.on_web_gait)
-    camera.PAGE_SCRIPTS.append("/v1/voice/ui.js")
-    camera.PAGE_SCRIPTS.append("/v1/ui/home.js")     # the Camera & voice card (home_ui.js)
 
 esp_api.register(ui.app, link, settings, log,
                  extra=[lambda app: display_api.register(app, link, log, BASE),

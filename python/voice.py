@@ -5,7 +5,7 @@ in the web app, when the battery runs low, and from the sound board. Your own .w
 files in the app folder's sounds/ (bark.wav, happy.wav, ...) replace the built-in ones.
 
 Voice commands (COMMANDS below): "sit", "dance", "forward", "stop", "picture" ...
-  * Hold to talk: the phone records while the button is held (voice_ui.js) and sends
+  * Hold to talk: the Svelte panel in web/src/lib/unoq/ records while held and sends
     the audio here (/v1/voice/ptt). The wake word is not needed.
   * Always listening: a microphone on the board (USB, or the Media Carrier jack) and
     the wake word first: "puppy, sit".
@@ -25,8 +25,8 @@ Audio: through PipeWire, which App Lab runs on the board and shares with the app
 
 Routes (register): /v1/voice/status, /v1/voice/settings (GET/POST), /v1/voice/say?s=bark,
 /v1/voice/ptt (POST audio), /v1/voice/model (POST: set up speech), /v1/voice/a2dp and
-/v1/voice/hfp (POST: headset mode), /v1/voice/devices, /v1/voice/test?text=puppy+sit,
-/v1/voice/ui.js. Settings are kept in voice.json in the app folder.
+/v1/voice/hfp (POST: headset mode), /v1/voice/devices, /v1/voice/test?text=puppy+sit.
+The Svelte UI lives in web/src/lib/unoq/. Settings are kept in voice.json in the app folder.
 """
 import json
 import math
@@ -985,11 +985,6 @@ def register(app, link, log):
         """as if it had heard <text>: tests the commands without a microphone"""
         v.heard(re.sub(r"[^a-z ]", " ", text.lower()))
         return JSONResponse({"ok": True, "status": v.status()["last_command"]})
-
-    @app.get("/v1/voice/ui.js")
-    async def voice_ui():
-        with open(os.path.join(HERE, "voice_ui.js"), "rb") as f:
-            return Response(f.read(), media_type="text/javascript", headers={"Cache-Control": "no-cache"})
 
     v.say("ready")
     return v

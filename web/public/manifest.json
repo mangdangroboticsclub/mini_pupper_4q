@@ -1,0 +1,21 @@
+{
+  "name": "Mini Pupper 4q Robot Control",
+  "short_name": "Pupper 4q",
+  "description": "Offline-first control interface for the Mini Pupper 4q robot",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "background_color": "#1e1e2e",
+  "theme_color": "#1e1e2e",
+  "categories": ["robotics", "utilities"],
+  "icons": [
+    {
+      "src": "/eye-open.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "screenshots": []
+}

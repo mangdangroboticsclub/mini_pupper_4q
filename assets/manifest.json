@@ -1,7 +1,7 @@
 {
-  "name": "MPX-Dog Robot Control",
-  "short_name": "MPX-Dog",
-  "description": "Offline-first control interface for the MPX quadruped robot",
+  "name": "Mini Pupper 4q Robot Control",
+  "short_name": "Pupper 4q",
+  "description": "Offline-first control interface for the Mini Pupper 4q robot",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

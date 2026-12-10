@@ -1,7 +1,7 @@
 """esp_api.py -- the ESP firmware's HTTP API (main/network/http_server.cc), on the UNO Q.
 
-The web app is the ESP's own (pwa-claw, served from assets/ unchanged), so it
-calls the same routes it calls on the ESP. Here they are answered as follows:
+The web app's Svelte source lives in web/ and builds into assets/. It keeps the
+ESP route shapes where the Uno Q backend provides them. Here they are answered as follows:
 
   /v1/robot/*, /v1/studio/*   forwarded to the sketch, which runs the ESP's own
                               handler code (sketch/mcu_http.cpp): same JSON

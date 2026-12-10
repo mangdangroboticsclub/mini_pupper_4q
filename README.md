@@ -104,18 +104,19 @@ compiles unchanged.
 
 | Module | Files | Role |
 |---|---|---|
-| Web server | `main.py`, `esp_api.py` | serves `assets/` (firmware-dev's `www/`), routes the API |
+| Web server | `main.py`, `esp_api.py` | serves the 4q production build in `assets/`, routes the API |
+| Svelte source | `web/` | imported `pwa-claw` source for the 4q app; tests, development server and production build |
 | MCU link | `mcu_link.py` | Bridge supervisor: hello, settings, IP, log, move rows |
 | Settings | `nvs_store.py` | `nvs.json` |
 | Display | `display_api.py` | `/v1/display`, GIF library and transfer |
 | RL networks | `policy_net.py`, `policies/*.mpxp` | numpy evaluation |
 | Wi-Fi | `tools/mpx_wifi.py`, `tools/mpx-wifi.service` | client and fallback AP |
 | Autostart | `tools/mpx_start.sh` | starts the app at boot |
-| Camera | `camera.py`, `camera_ui.js`, `tools/setup_camera.sh` | live view, picture settings, photos; the CAMERA0 device-tree fix |
+| Camera | `camera.py`, `web/src/lib/unoq/CameraWindow.svelte`, `tools/setup_camera.sh` | live view, picture settings, photos; the CAMERA0 device-tree fix |
 | Look at me | `face_track.py`, `face/` (YuNet, MIT) | the head follows the face it sees |
 | On-demand packages | `pylibs.py` | installs vosk / onnxruntime into `.pylibs/` when first needed |
-| Voice and sounds | `voice.py`, `voice_ui.js` | headset sounds, voice commands (Vosk), Hold to talk |
-| Home card | `home_ui.js` | the Camera & voice card on the web app's home screen |
+| Voice and sounds | `voice.py`, `web/src/lib/unoq/LocalVoicePanel.svelte` | headset sounds, voice commands (Vosk), Hold to talk |
+| Home card | `web/src/lib/unoq/UnoQHomeCard.svelte` | the Camera & voice card on the web app's home screen |
 | Headset | `tools/setup_bt_audio.sh`, `tools/mpx_bt_reconnect.sh`, `tools/mpx-bt.service` | Bluetooth audio setup, pairing, reconnect |
 
 ### Inter-processor interface (Bridge)
@@ -312,6 +313,10 @@ None of these are in git (`.gitignore`): they are the board's own.
 - `http://<board>:7000/v1/voice/status` - headset, microphone, what it heard, the robot's last answer.
 - `http://<board>:7000/v1/face/status` - Look at me: on, sees a face, the head's yaw / pitch, detections per second.
 - `bash tools/setup_camera.sh --check` and `bash tools/setup_bt_audio.sh status` - on the board.
+
+## Web app source
+
+The Svelte 5 / Vite source is in `web/`, initially imported from `md-mpx-dog/pwa-claw` at commit `143dbb5f561a78e7f757b90d595250a4b1d69a97`. See `web/README.md` for provenance and commands. Run `npm ci`, `npm test`, and `npm run build` in that directory; `ROBOT_HOST=<board-ip>:7000 npm run dev` starts the development server against a robot. The build replaces `assets/` with the current 4q production app for the next normal app deployment.
 
 ## Updating from firmware-dev
 

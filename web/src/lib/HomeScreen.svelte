@@ -1,0 +1,631 @@
+<script>
+  import { colors } from "./colors.js";
+  import Controller from "./Controller.svelte";
+  import Ps4Controller from "./Ps4Controller.svelte";
+  import ActionIcon from "./ActionIcon.svelte";
+  import VolumeSlider from "./VolumeSlider.svelte";
+  import BatteryChip from "./BatteryChip.svelte";
+  import ActionAssignment from "./ActionAssignment.svelte";
+  import AddActionView from "./AddActionView.svelte";
+  import AllActions from "./AllActions.svelte";
+  import RLWalkPage from "./RLWalkPage.svelte";
+  import PupperIcon from "./PupperIcon.svelte";
+  import ChatView from "./chat/ChatView.svelte";
+  import SkillsMarketplace from "./SkillsMarketplace.svelte";
+  import SkillsManagement from "./SkillsManagement.svelte";
+  import SettingsPage from "./SettingsPage.svelte";
+  import WifiSheet from "./WifiSheet.svelte";
+  import CameraWindow from "./unoq/CameraWindow.svelte";
+  import LocalVoicePanel from "./unoq/LocalVoicePanel.svelte";
+  import UnoQHomeCard from "./unoq/UnoQHomeCard.svelte";
+  import { isSkillMove, normalizeDeployedSkills, reconcileDeployedSkills, runActionMove, skillActionsFromInstalled } from "./skillActions.js";
+
+  let { network } = $props();
+
+  let activeTab = $state("home");
+  let showAllActions = $state(false);
+  let rlStart = $state(null);       // "balance" | "stairs": the RL walk page, starting that run
+  let showAddAction = $state(false);
+  let showActionAssignment = $state(false);
+  let showWifi = $state(false);
+  let cameraWindow;
+  let localVoice;
+  let cameraOpen = $state(false);
+
+  const online = $derived(network?.linkState === "online");
+  const staConnected = $derived(network?.staState === "connected");
+
+  // Shared by Home and Settings; the robot, not this browser, owns the value.
+  let controlScheme = $state(null);
+  let controlSchemeReady = $state(false);
+  // A busy robot can drop one request: try again every 2 s (and whenever the
+  // robot comes back online) instead of leaving the pad "unavailable" until a reload.
+  let schemeLoad = 0;
+  function loadControlScheme(load, tries) {
+    fetch("/v1/settings/control-scheme", { cache: "no-store" })
+      .then(async (r) => {
+        if (!r.ok) throw new Error("load failed");
+        const j = await r.json();
+        if (j?.scheme !== "PS4" && j?.scheme !== "Haris") throw new Error("invalid scheme");
+        if (load !== schemeLoad) return;
+        controlScheme = j.scheme;
+        controlSchemeReady = true;
+      })
+      .catch(() => {
+        if (load !== schemeLoad) return;
+        if (!controlSchemeReady) controlScheme = null;
+        if (tries > 1) setTimeout(() => { if (load === schemeLoad) loadControlScheme(load, tries - 1); }, 2000);
+      });
+  }
+  $effect(() => {
+    online;   // load again when the robot is back
+    loadControlScheme(++schemeLoad, 15);
+  });
+  async function selectControlScheme(scheme) {
+    if (!controlSchemeReady || scheme === controlScheme) return;
+    const r = await fetch("/v1/settings/control-scheme", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ scheme }),
+    });
+    if (!r.ok) throw new Error("save failed");
+    const j = await r.json();
+    controlScheme = j.scheme;
+  }
+
+  // ── Moves catalogue ─────────────────────────────────────────
+  // 2026-11-20: only these moves are shown in the app. The firmware still has
+  // the others (skills, Lua, voice and the SDK can call them by name).
+  const actions = [
+    { id: "scratch", label: "Scratch", emoji: "🐕", color: "#E08A2E", category: "gait" },
+    { id: "look", label: "Look Around", emoji: "👀", color: "#E08A2E", category: "gait" },
+    { id: "cower", label: "Scared", emoji: "😨", color: "#E08A2E", category: "gait" },
+    { id: "paw", label: "Give Paw", emoji: "🤝", color: "#E08A2E", category: "gait" },
+    { id: "surrender", label: "Hands Up", emoji: "🙆", color: "#C44569", category: "gait" },
+    { id: "pushup", label: "Push-ups", emoji: "💪", color: "#C44569", category: "gait" },
+    { id: "spin90", label: "Spin 90°", emoji: "🔃", color: "#D97A29", category: "gait" },
+    { id: "jump", label: "Jump", emoji: "🤸", color: "#D97A29", category: "gait" },
+    { id: "dig", label: "Dig", emoji: "⛏️", color: "#E08A2E", category: "gait" },
+    { id: "backflip_k7_405_l2d3", label: "Backflip safe with screen", short: "Backflip", emoji: "🤸", color: "#D14949", category: "gait" },
+  ];
+  const DEFAULT_PINNED = ["scratch", "look", "cower", "paw", "surrender", "pushup", "spin90", "jump", "dig", "backflip_k7_405_l2d3"];
+
+  // ── Saved in the browser ────────────────────────────────────
+  const KEY_ASSIGN = "mpx_action_assignments_v2";   // v2 (2026-11-20): the new move list and button defaults
+  const KEY_CUSTOM = "mpx_custom_actions";
+  const KEY_PINNED = "mpx_pinned_actions_v2";
+  let actionAssignments = $state({});
+  let customActions = $state([]);
+  let pinnedActions = $state([]);
+  let loaded = false;
+
+  $effect(() => {
+    try { const s = localStorage.getItem(KEY_ASSIGN); if (s) actionAssignments = JSON.parse(s); } catch {}
+    try { const s = localStorage.getItem(KEY_CUSTOM); if (s) customActions = JSON.parse(s); } catch {}
+    try {
+      const s = localStorage.getItem(KEY_PINNED);
+      pinnedActions = s ? JSON.parse(s) : [...DEFAULT_PINNED];
+    } catch { pinnedActions = [...DEFAULT_PINNED]; }
+    loaded = true;
+  });
+  $effect(() => {
+    const a = JSON.stringify(actionAssignments);
+    const c = JSON.stringify(customActions);
+    const p = JSON.stringify(pinnedActions);
+    if (!loaded) return;
+    try { localStorage.setItem(KEY_ASSIGN, a); } catch {}
+    try { localStorage.setItem(KEY_CUSTOM, c); } catch {}
+    try { localStorage.setItem(KEY_PINNED, p); } catch {}
+  });
+
+  let registrySkills = $state([]);
+  let deployedSkills = $state({});
+  const skillActions = $derived(skillActionsFromInstalled(registrySkills, deployedSkills));
+
+  try {
+    const saved = localStorage.getItem("mpx_deployed_skills");
+    if (saved) deployedSkills = normalizeDeployedSkills(JSON.parse(saved));
+  } catch {}
+
+  async function refreshSkillActions() {
+    try {
+      const response = await fetch("/v1/skills/registry", { cache: "no-store" });
+      if (response.ok) {
+        registrySkills = (await response.json()).skills || [];
+        // Do not resurrect deleted skills from stale browser-only metadata.
+        deployedSkills = reconcileDeployedSkills(deployedSkills, registrySkills);
+        try { localStorage.setItem("mpx_deployed_skills", JSON.stringify(deployedSkills)); } catch {}
+      }
+    } catch { /* Skills return when the robot is reachable again. */ }
+  }
+  $effect(() => { if (online) refreshSkillActions(); });
+
+  const allActions = $derived([
+    ...actions,
+    ...skillActions,
+    ...customActions.map((c) => ({ ...c, category: c.category || "custom" })),
+  ]);
+  const pinnedObjects = $derived(pinnedActions.map((id) => allActions.find((a) => a.id === id)).filter(Boolean));
+
+  function togglePin(id) {
+    pinnedActions = pinnedActions.includes(id) ? pinnedActions.filter((x) => x !== id) : [...pinnedActions, id];
+  }
+
+  let flash = $state(null);
+  let actionError = $state(null);
+  let actionErrorTimer = null;
+
+  function showActionError(message) {
+    actionError = message;
+    clearTimeout(actionErrorTimer);
+    actionErrorTimer = setTimeout(() => (actionError = null), 3000);
+  }
+
+  async function runAction(action) {
+    if (!action) return;
+    if (!isSkillMove(action)) return sendGait(action.id);
+    flash = action.id;
+    setTimeout(() => { if (flash === action.id) flash = null; }, 700);
+    try {
+      await runActionMove(action);   // installed skill, or a move added from a file
+    } catch (error) {
+      showActionError(error.message || "Couldn't start skill");
+    }
+  }
+
+  function runActionById(id) {
+    runAction(allActions.find((action) => action.id === id));
+  }
+
+  async function sendGait(mode) {
+    flash = mode;
+    setTimeout(() => { if (flash === mode) flash = null; }, 700);
+    try {
+      const r = await fetch("/v1/robot/gait", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode }),
+      });
+      // Refused (a backflip on a too-full battery, say): show the robot's reason.
+      if (!r.ok) {
+        const j = await r.json().catch(() => null);
+        if (j?.error) showActionError(j.error);
+      }
+    } catch { /* ignore */ }
+  }
+
+  // ── Landscape ───────────────────────────────────────────────
+  // The landscape button goes full screen and asks for landscape; turning the
+  // phone sideways on Home does the same on its own. Where the browser can't
+  // lock the orientation (iOS), the pad is drawn turned on a portrait screen.
+  let wideMode = $state(false);
+  let phoneSideways = $state(false);
+  let viewportPortrait = $state(true);
+
+  $effect(() => {
+    const mqSide = matchMedia("(orientation: landscape) and (max-height: 540px)");
+    const mqPort = matchMedia("(orientation: portrait)");
+    const sync = () => { phoneSideways = mqSide.matches; viewportPortrait = mqPort.matches; };
+    sync();
+    mqSide.addEventListener("change", sync);
+    mqPort.addEventListener("change", sync);
+    return () => { mqSide.removeEventListener("change", sync); mqPort.removeEventListener("change", sync); };
+  });
+
+  // PC: a big enough window that isn't a phone held sideways gets the
+  // landscape pad inline on Home -- no full screen, no rotate button.
+  let desktop = $state(false);
+  $effect(() => {
+    const mq = matchMedia("(min-width: 1000px) and (min-height: 600px)");
+    const sync = () => (desktop = mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  });
+
+  const showWide = $derived(!desktop && activeTab === "home" && !showAllActions && !showAddAction && !showActionAssignment && (wideMode || phoneSideways));
+  const rotated = $derived(showWide && viewportPortrait);
+
+  async function enterWide() {
+    wideMode = true;
+    try { if (!document.fullscreenElement) await document.documentElement.requestFullscreen(); } catch {}
+    try { await screen.orientation?.lock?.("landscape"); } catch {}
+  }
+  async function exitWide() {
+    wideMode = false;
+    try { screen.orientation?.unlock?.(); } catch {}
+    try { if (document.fullscreenElement) await document.exitFullscreen(); } catch {}
+  }
+  $effect(() => {
+    const onFs = () => { if (!document.fullscreenElement && wideMode && !phoneSideways) wideMode = false; };
+    document.addEventListener("fullscreenchange", onFs);
+    return () => document.removeEventListener("fullscreenchange", onFs);
+  });
+
+  // ── Wi-Fi pill: tap, or pull down on it ────────────────────
+  let pillStart = null;
+  function pillDown(e) { pillStart = e.clientY; }
+  function pillMove(e) {
+    if (pillStart !== null && e.clientY - pillStart > 24) { pillStart = null; showWifi = true; }
+  }
+  function pillUp() { pillStart = null; }
+
+  const tabs = [
+    { id: "home", label: "Home" },
+    { id: "skills", label: "Skills" },
+    { id: "store", label: "Store" },
+    { id: "chat", label: "Chat" },
+    { id: "settings", label: "Settings" },
+  ];
+  function selectTab(id) {
+    activeTab = id;
+    showAllActions = false;
+    showAddAction = false;
+    showActionAssignment = false;
+  }
+</script>
+
+{#snippet tabIcon(id, on)}
+  {#if id === "home"}
+    <span class="eyes-ico" aria-hidden="true"><i></i><i></i></span>
+  {:else if id === "skills"}
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg>
+  {:else if id === "store"}
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9h16l-1 11H5z"/><path d="M9 9V6a3 3 0 0 1 6 0v3"/></svg>
+  {:else if id === "chat"}
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>
+  {:else}
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg>
+  {/if}
+{/snippet}
+
+<div class="shell-root">
+  <main class="content">
+    {#if activeTab === "home"}
+      {#if showAddAction}
+        <AddActionView onSave={(a) => (customActions = [...customActions, a])} onBack={() => (showAddAction = false)} />
+      {:else if showActionAssignment}
+        <ActionAssignment
+          assignments={actionAssignments}
+          {customActions}
+          skills={skillActions}
+          onAddAction={() => (showAddAction = true)}
+          onDeleteAction={(id) => { customActions = customActions.filter((c) => c.id !== id); pinnedActions = pinnedActions.filter((x) => x !== id); }}
+          onSave={(updated) => (actionAssignments = updated)}
+          onBack={() => (showActionAssignment = false)}
+        />
+      {:else if rlStart}
+        <RLWalkPage autostart={rlStart} onBack={() => (rlStart = null)} />
+      {:else if showAllActions}
+        <AllActions
+          actions={actions.filter((a) => a.id !== "none")}
+          custom={customActions}
+          pinned={pinnedActions}
+          skills={skillActions}
+          onRun={runActionById}
+          onTogglePin={togglePin}
+          onDelete={(id) => { customActions = customActions.filter((c) => c.id !== id); pinnedActions = pinnedActions.filter((x) => x !== id); }}
+          onAdd={() => { showAllActions = false; showAddAction = true; }}
+          onBack={() => (showAllActions = false)}
+        />
+      {:else}
+        <div class="home" class:desk={desktop}>
+          <header class="home-head">
+            <button
+              type="button"
+              class="wifi-pill"
+              onclick={() => (showWifi = true)}
+              onpointerdown={pillDown}
+              onpointermove={pillMove}
+              onpointerup={pillUp}
+              onpointercancel={pillUp}
+              aria-haspopup="dialog"
+              aria-label="Robot Wi‑Fi: {staConnected ? network?.staSsid : 'not connected'}. Pull down to pick a network"
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M2 8.5a15 15 0 0 1 20 0M5 12a10 10 0 0 1 14 0M8.5 15.5a5 5 0 0 1 7 0"/><circle cx="12" cy="19" r="1.2" fill="currentColor"/></svg>
+              <span class="wifi-name">{staConnected ? network?.staSsid : "Wi‑Fi"}</span>
+              <svg class="caret" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+            <img class="logo" src="/md.svg" alt="MangDang" />
+            <div class="head-right">
+              <BatteryChip {online} />
+              {#if !desktop}
+              <button type="button" class="round" onclick={enterWide} aria-label="Landscape controller">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="7" width="18" height="10" rx="3"/><path d="M8 10v4M6 12h4M16 11h.01M18 13h.01"/></svg>
+              </button>
+              {/if}
+            </div>
+          </header>
+
+          {#if network?.linkState === "offline"}
+            <p class="offline" role="status">Can't reach the robot. The buttons work again as soon as it's back.</p>
+          {/if}
+
+          <div class="home-scroll">
+            <div class="pad-wrap">
+              {#if controlScheme === "Haris"}
+                <Controller
+                  wide={desktop}
+                  assignments={actionAssignments}
+                  catalog={allActions}
+                  {online}
+                  onEdit={() => (showActionAssignment = true)}
+                />
+              {:else if controlScheme === "PS4"}
+                <Ps4Controller wide={desktop} {online} assignments={actionAssignments} catalog={allActions} onEdit={() => (showActionAssignment = true)} />
+              {:else}
+                <p class="controller-pending">Controller unavailable — reconnect to the robot.</p>
+              {/if}
+            </div>
+
+            <VolumeSlider {online} />
+
+            <section class="quick" aria-labelledby="quick-title">
+              <div class="quick-head">
+                <h2 id="quick-title">Quick actions</h2>
+                <button type="button" class="see-all" onclick={() => (showAllActions = true)}>See all</button>
+              </div>
+              <ul class="quick-grid">
+                {#each pinnedObjects as a (a.id)}
+                  <li>
+                    <button type="button" class="qa" class:hit={flash === a.id} onclick={() => runAction(a)} aria-label="Run {a.label}">
+                      <span class="qa-ico"><ActionIcon id={a.id} emoji={a.emoji} /></span>
+                      <span class="qa-lbl">{a.short || a.label}</span>
+                    </button>
+                  </li>
+                {/each}
+              </ul>
+            </section>
+
+            <!-- RL actions: each opens the RL walk page and starts that run there (its Stop, status and log) -->
+            <section class="quick rl" aria-labelledby="rl-title">
+              <div class="quick-head">
+                <h2 id="rl-title">RL actions</h2>
+              </div>
+              <ul class="quick-grid rl-grid">
+                <li>
+                  <button type="button" class="qa" disabled={!online} onclick={() => (rlStart = "balance")} aria-label="Balance and get up">
+                    <span class="qa-ico"><PupperIcon pose="rl_balance" /></span>
+                    <span class="qa-lbl">Balance + get up</span>
+                  </button>
+                </li>
+                <li>
+                  <button type="button" class="qa" disabled={!online} onclick={() => (rlStart = "stairs")} aria-label="Stairs">
+                    <span class="qa-ico"><PupperIcon pose="rl_stairs" /></span>
+                    <span class="qa-lbl">Stairs</span>
+                  </button>
+                </li>
+              </ul>
+            </section>
+
+            <UnoQHomeCard
+              {online}
+              {cameraOpen}
+              onCamera={() => cameraWindow?.toggle()}
+              onPhoto={() => cameraWindow?.photo()}
+              onVoice={() => localVoice?.open()}
+              onPttStart={() => localVoice?.pttStart()}
+              onPttStop={() => localVoice?.pttStop()}
+            />
+          </div>
+        </div>
+      {/if}
+    {:else if activeTab === "skills"}
+      <SkillsManagement
+        embedded
+        {online}
+        pinned={pinnedActions}
+        onTogglePin={togglePin}
+        onRegistryChange={(entries) => (registrySkills = entries)}
+        onDeployedChange={(deployed) => (deployedSkills = deployed)}
+        onNavigate={(to) => { if (to === "store") activeTab = "store"; }}
+      />
+    {:else if activeTab === "store"}
+      <SkillsMarketplace
+        embedded
+        {deployedSkills}
+        onDeployedChange={(deployed) => (deployedSkills = deployed)}
+        onNavigate={(to) => { if (to === "skills") activeTab = "skills"; }}
+      />
+    {:else if activeTab === "chat"}
+      <div class="chat-tab">
+        <ChatView navigate={(to) => { if (to === "home") activeTab = "home"; }} {network} />
+      </div>
+    {:else if activeTab === "settings"}
+      <SettingsPage
+        {network}
+        {controlScheme}
+        {controlSchemeReady}
+        onControlScheme={selectControlScheme}
+      />
+    {/if}
+  </main>
+
+  <nav class="tabs" aria-label="Main">
+    {#each tabs as t (t.id)}
+      {@const on = activeTab === t.id}
+      <button type="button" class="tab" class:on aria-current={on ? "page" : undefined} onclick={() => selectTab(t.id)}>
+        <span class="tab-ico">{@render tabIcon(t.id, on)}</span>
+        <span>{t.label}</span>
+      </button>
+    {/each}
+  </nav>
+
+  {#if showWide}
+    <div class="wide-stage" class:rotated>
+      <div class="wide-inner">
+        {#if controlScheme === "Haris"}
+          <Controller
+            wide
+            {rotated}
+            assignments={actionAssignments}
+            catalog={allActions}
+            {online}
+            onEdit={() => { exitWide(); showActionAssignment = true; }}
+            onExitWide={exitWide}
+          />
+        {:else if controlScheme === "PS4"}
+          <Ps4Controller wide {rotated} {online} assignments={actionAssignments} catalog={allActions} onEdit={() => { exitWide(); showActionAssignment = true; }} onExitWide={exitWide} />
+        {:else}
+          <p class="controller-pending">Controller unavailable — reconnect to the robot.</p>
+        {/if}
+      </div>
+    </div>
+  {/if}
+
+  {#if actionError}
+    <div class="action-error" role="status">{actionError}</div>
+  {/if}
+
+  {#if showWifi}
+    <WifiSheet {network} onClose={() => (showWifi = false)} />
+  {/if}
+
+  <CameraWindow bind:this={cameraWindow} onChange={(open) => (cameraOpen = open)} />
+  <LocalVoicePanel bind:this={localVoice} />
+</div>
+
+<style>
+  .shell-root {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--page);
+    color: var(--ink);
+  }
+  .content { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; overflow: hidden; }
+
+  /* ── Home ── */
+  .home { position: absolute; inset: 0; display: flex; flex-direction: column; }
+  .home-head {
+    flex-shrink: 0;
+    height: calc(60px + var(--safe-top));
+    padding: calc(8px + var(--safe-top)) 16px 0;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    gap: 8px;
+    max-width: var(--page-max);
+    width: 100%;
+    margin: 0 auto;
+  }
+  .wifi-pill {
+    justify-self: start;
+    max-width: 100%;
+    height: 40px;
+    border-radius: 20px;
+    border: none;
+    background: var(--ground);
+    display: flex; align-items: center; gap: 8px;
+    padding: 0 12px 0 10px;
+    font-size: 14px; font-weight: 600; color: var(--ink);
+    cursor: pointer;
+    touch-action: pan-x;
+  }
+  .wifi-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .caret { color: var(--sub); flex-shrink: 0; }
+  .logo { height: 16px; width: auto; display: block; }
+  .head-right { justify-self: end; display: flex; align-items: center; gap: 8px; }
+  .round {
+    width: 40px; height: 40px; border-radius: 20px; border: none; background: var(--ground); color: var(--ink);
+    display: grid; place-items: center; cursor: pointer;
+  }
+  .wifi-pill:focus-visible, .round:focus-visible, .see-all:focus-visible, .qa:focus-visible, .tab:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+  .offline { margin: 0 auto; max-width: var(--page-max); padding: 0 18px 6px; font-size: 13px; color: #9B2C20; text-align: center; }
+
+  .home-scroll { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
+  .pad-wrap { flex-shrink: 0; padding: 8px 14px 0; width: 100%; max-width: 460px; margin: 0 auto; }
+
+  .quick {
+    flex: 0 0 auto;
+    margin: 12px 14px 12px;
+    width: calc(100% - 28px);
+    max-width: 432px;
+    align-self: center;
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 26px;
+    padding: 12px 14px 14px;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .quick.rl { margin-top: 0; }
+  .rl-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .qa:disabled { opacity: 0.5; cursor: default; }
+  .quick-head { display: flex; align-items: center; justify-content: space-between; }
+  .quick-head h2 { margin-left: 4px; font-size: 16px; font-weight: 800; }
+  .see-all { height: 32px; border-radius: 16px; border: none; background: var(--ground); padding: 0 12px; font-size: 13px; font-weight: 700; cursor: pointer; color: var(--ink); }
+  .quick-grid { list-style: none; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  .qa {
+    width: 100%; height: 72px; border-radius: 16px; border: none; background: var(--ground); color: var(--ink);
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+    cursor: pointer; transition: background var(--dur-fast), transform var(--dur-fast);
+  }
+  .qa:active { transform: scale(0.97); }
+  .qa.hit { background: var(--mpx-yellow); }
+  .qa-ico { font-size: 20px; line-height: 1; }
+  .qa-lbl { font-size: 12px; font-weight: 700; max-width: 100%; padding: 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* ── PC: the landscape pad inline, quick actions in one row under it ── */
+  .home.desk .home-head, .home.desk .offline { max-width: 1080px; padding-left: 24px; padding-right: 24px; }
+  .home.desk .home-scroll { align-items: center; padding-bottom: 16px; }
+  .home.desk .pad-wrap { max-width: 1080px; padding: 12px 24px 0; height: clamp(420px, 58vh, 560px); }
+  .home.desk .quick { flex: 0 0 auto; max-width: 1032px; margin-top: 18px; }
+  .home.desk .quick-grid { grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); }
+  .home.desk .quick.rl { margin-top: 0; }
+  .home.desk .qa { height: 72px; }
+
+  .action-error {
+    position: absolute; z-index: 60; left: 50%; bottom: calc(76px + var(--safe-bottom));
+    transform: translateX(-50%); max-width: calc(100% - 40px); padding: 10px 16px;
+    border-radius: 14px; background: #9B2C20; color: #fff; font-size: 14px; font-weight: 600;
+    box-shadow: var(--shadow-float); text-align: center;
+  }
+
+  /* ── Chat ── */
+  .chat-tab { position: absolute; inset: 0; display: flex; flex-direction: column; }
+
+  /* ── Tab bar ── */
+  .tabs {
+    flex-shrink: 0;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    background: #fff;
+    border-top: 1px solid var(--hair);
+    padding: 6px 4px calc(8px + var(--safe-bottom));
+  }
+  .tab {
+    border: none; background: transparent; color: var(--sub);
+    display: flex; flex-direction: column; align-items: center; gap: 3px;
+    font-size: 11px; font-weight: 600; padding: 4px 0; cursor: pointer;
+    min-height: 54px;
+  }
+  .tab-ico { width: 48px; height: 30px; border-radius: 15px; display: grid; place-items: center; transition: background var(--dur-fast); }
+  .tab.on { color: var(--ink); font-weight: 700; }
+  .tab.on .tab-ico { background: var(--mpx-yellow); }
+  .eyes-ico { display: flex; gap: 4px; }
+  .eyes-ico i { width: 6px; height: 12px; border-radius: 2px; background: currentColor; }
+
+  /* ── Landscape stage ── */
+  .wide-stage {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    background: var(--page);
+    display: grid;
+    place-items: center;
+    padding: calc(10px + var(--safe-top)) calc(12px + env(safe-area-inset-right, 0px)) calc(10px + var(--safe-bottom)) calc(12px + env(safe-area-inset-left, 0px));
+  }
+  .wide-inner { width: 100%; height: 100%; max-width: 980px; }
+  /* Portrait screen that can't be locked sideways: draw the pad turned. */
+  .wide-stage.rotated {
+    inset: auto;
+    top: 0;
+    left: 100vw;
+    width: 100dvh;
+    height: 100vw;
+    transform-origin: top left;
+    transform: rotate(90deg);
+  }
+  .controller-pending { margin: 0; padding: 48px 20px; text-align: center; color: var(--muted); font-size: 14px; }
+</style>

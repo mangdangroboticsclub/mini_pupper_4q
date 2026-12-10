@@ -15,10 +15,8 @@ for every viewer. Photos are kept in photos/.
 Routes (register): /v1/camera/status, /v1/camera/snapshot.jpg, /v1/camera/stream.mjpg,
 /v1/camera/settings (GET; POST {"saturation": 1.4, ...} or {"reset": true}),
 /v1/camera/photo (POST: take one), /v1/camera/photos[/<name>[?download=1]],
-/v1/camera/photos/<name>/delete (POST); the page parts camera_ui.js (/v1/camera/ui.js)
-and home_ui.js (/v1/ui/home.js); and "/" + "/index.html": the ESP web app's page with
-PAGE_SCRIPTS added, so assets/ stays as firmware-dev has it. /v1/ so the web app's
-service worker never caches them (assets/sw.js).
+/v1/camera/photos/<name>/delete (POST). Their Svelte components live in
+web/src/lib/unoq/ and use the production assets built from web/.
 """
 import asyncio
 import json
@@ -38,9 +36,7 @@ except Exception:              # no OpenCV in the container: status says so
     cv2 = None
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ASSETS = os.path.join(os.path.dirname(HERE), "assets")
 SETTINGS = os.path.join(os.path.dirname(HERE), "camera.json")
-PAGE_SCRIPTS = ["/v1/camera/ui.js"]     # added to the web app's page; voice.py adds its own
 PHOTOS = os.path.join(os.path.dirname(HERE), "photos")   # pictures taken (button, voice "picture")
 CAMERA = None                           # the RobotCamera of register()
 
@@ -396,24 +392,4 @@ def register(app, log):
         os.remove(p)
         return JSONResponse({"ok": True})
 
-    @app.get("/v1/ui/home.js")
-    async def home_ui():
-        with open(os.path.join(HERE, "home_ui.js"), "rb") as f:
-            return Response(f.read(), media_type="text/javascript", headers={"Cache-Control": "no-cache"})
-
-    @app.get("/v1/camera/ui.js")
-    async def camera_ui():
-        with open(os.path.join(HERE, "camera_ui.js"), "rb") as f:
-            return Response(f.read(), media_type="text/javascript", headers={"Cache-Control": "no-cache"})
-
-    # the ESP web app's page, with the camera window added
-    async def index():
-        with open(os.path.join(ASSETS, "index.html"), "r", encoding="utf-8") as f:
-            html = f.read()
-        tags = "".join('  <script src="%s" defer></script>\n' % u for u in PAGE_SCRIPTS)
-        html = html.replace("</body>", tags + "  </body>", 1)
-        return Response(html, media_type="text/html", headers={"Cache-Control": "no-cache"})
-
-    app.add_api_route("/", index, methods=["GET"])
-    app.add_api_route("/index.html", index, methods=["GET"])
     return cam
