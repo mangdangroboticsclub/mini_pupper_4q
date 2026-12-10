@@ -13,7 +13,9 @@ ESP route shapes where the Uno Q backend provides them. Here they are answered a
                               this robot has no Raspberry Pi link
   /v1/system/stats            Linux CPU and memory, in sys_monitor.cc's shape
   /v1/agent/permissions       kept, as on the ESP
-  /v1/chat/ui (WebSocket)     accepted and quiet: no AI agent on this robot yet
+  /v1/chat/ui (WebSocket)     encrypted cloud chat when enabled; the unavailable local
+                              Pupper agent and legacy Lua commands return explicit errors
+  /v1/chat/send               REST chat, correlated by session, when cloud chat is enabled
   everything else             404, which the app reads as "this firmware does not
                               have it" and hides (AI, display, voice, skills, RL...)
 """
@@ -26,6 +28,7 @@ import time
 from fastapi import Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, Response
 
+from cloud_chat import CloudChatError
 
 
 def _json(obj, status=200):
@@ -109,7 +112,7 @@ GAIT_LISTENERS = []     # fn(mode) for every move the web app starts (voice.py's
 MOVE_LISTENERS = []     # fn(why) when the web app moves the robot: moves, sticks, look (face_track.py)
 
 
-def register(app, link, settings, log, extra=(), identity=None):
+def register(app, link, settings, log, extra=(), identity=None, cloud_chat=None):
     """add the routes to the WebUI's FastAPI app, in front of its static files"""
     stats = SysStats()
     before = list(app.router.routes)
@@ -310,6 +313,34 @@ def register(app, link, settings, log, extra=(), identity=None):
             return _json({"ok": False, "error": "invalid_cloud_config"}, status=503)
         return _json(identity.status())
 
+    @app.post("/v1/chat/send")
+    async def chat_send(request: Request):
+        if cloud_chat is None:
+            return _json({"type": "error", "text": "Chat is unavailable"}, status=503)
+        try:
+            body = await request.json()
+            text = body.get("text", "") if isinstance(body, dict) else ""
+            session_id = body.get("session_id", "") if isinstance(body, dict) else ""
+            if not isinstance(session_id, str) or len(session_id) > 64:
+                return _json({"error": "invalid session_id"}, status=400)
+            if not isinstance(text, str) or not text.strip():
+                return _json({"error": "missing text"}, status=400)
+            return _json(await cloud_chat.send_rest(text, session_id))
+        except CloudChatError as exc:
+            return _json({"error": str(exc)}, status=503)
+        except ValueError as exc:
+            return _json({"error": str(exc)}, status=400)
+
+    @app.on_event("startup")
+    async def start_cloud_chat():
+        if cloud_chat is not None:
+            cloud_chat.start()
+
+    @app.on_event("shutdown")
+    async def stop_cloud_chat():
+        if cloud_chat is not None:
+            await cloud_chat.stop()
+
     @app.get("/v1/agent/permissions")
     async def perms_get():
         return _json({"ok": True, "allow_writes": bool(settings.get("allow_writes", False))})
@@ -326,15 +357,18 @@ def register(app, link, settings, log, extra=(), identity=None):
 
     @app.websocket("/v1/chat/ui")
     async def chat_ws(ws: WebSocket):
-        # The app keeps this socket open for permission prompts from the AI agent,
-        # which this robot does not run: accept it and stay quiet.
+        if cloud_chat is not None:
+            await cloud_chat.handle_client(ws)
+            return
         await ws.accept()
         try:
             while True:
                 await ws.receive_text()
+                await ws.send_text(json.dumps({
+                    "type": "error",
+                    "text": "Chat is unavailable in this Uno Q configuration",
+                }))
         except WebSocketDisconnect:
-            pass
-        except Exception:
             pass
 
     # ── this port's own diagnostics (not ESP routes) ────────────────────

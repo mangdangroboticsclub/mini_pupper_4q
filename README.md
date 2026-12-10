@@ -335,9 +335,9 @@ Enrollment is **disabled by default**. To enable it after validating the target 
 
 For a development/staging endpoint, set its origin in `cloud.url`. The equivalent environment overrides are `MPX_CLOUD_URL` and `MPX_ENROLL=1`. The app then posts the RSA-sealed key to `/v1/provisioning/enroll` and reports non-secret status at `http://<board>:7000/v1/gateway/config`. A changed-key `409` is an identity conflict, not a successful enrollment.
 
-The current sketch containing `mp_hw_id` must be compiled and flashed before identity provisioning can read the UID. Do not enable production enrollment until the target gateway's acceptance of the truthful Uno Q MAC/security fields has been verified in staging.
+Cloud chat is separately **disabled by default**. After staging enrollment has been verified, add `"chat": true` to the `cloud` object or set `MPX_CLOUD_CHAT=1` and restart the app. The app connects to `ws(s)://<cloud>/v1/chat/ingress`, exchanges the ESP-compatible AES-256-GCM binary frames, and exposes `/v1/chat/ui` and `/v1/chat/send`. Enabling chat does not enable enrollment; an identity activated for the configured cloud is required before any WebSocket connection is attempted. Local Pupper chat is not implemented yet, and legacy cloud Lua commands are explicitly rejected rather than executed.
 
-The Store's `/v1/marketplace/*` routes proxy the configured gateway with the enrolled robot ID where required. Catalog, tags, assignments, checkout/orders, and bounded RL artifact downloads use the ESP-compatible mappings. Move-skill Lua installation is not implemented; preview relay and the robot-hosted RL install job remain separate work items.
+The current sketch containing `mp_hw_id` must be compiled and flashed before identity provisioning can read the UID. Do not enable production enrollment or chat until the target gateway's acceptance of the truthful Uno Q MAC/security fields has been verified in staging.
 
 ## Updating from firmware-dev
 

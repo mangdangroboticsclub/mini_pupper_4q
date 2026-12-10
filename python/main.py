@@ -6,7 +6,7 @@ it calls are answered by esp_api.py; the robot and Servo Studio ones by the sket
 
 Files in the app folder:
   nvs.json        what the ESP kept in NVS: calibration, config, current caps
-  settings.json   this app's own settings, including cloud.url / cloud.enroll
+  settings.json   this app's own settings, including cloud.url / cloud.enroll / cloud.chat
   .identity/      the software-backed robot identity (never serve or publish it)
   display/        the GIFs you added on the Display page (the built-in ones: python/display_gifs)
 """
@@ -31,6 +31,7 @@ from mcu_link import McuLink                           # noqa: E402
 from nvs_store import NvsStore                         # noqa: E402
 from policy_net import Policies                        # noqa: E402
 from identity import DEFAULT_CLOUD_URL, EnrollmentService, IdentityError, IdentityManager  # noqa: E402
+from cloud_chat import CloudChatService                   # noqa: E402
 
 BASE = os.path.dirname(HERE)
 
@@ -71,6 +72,7 @@ policies = Policies(log)       # the RL networks the sketch asks for (pol_fwd)
 ui = WebUI()
 identity_manager = None
 enrollment = None
+cloud_chat = None
 try:
     cloud = settings.get("cloud", {})
     if not isinstance(cloud, dict):
@@ -85,6 +87,8 @@ try:
         log=log,
     )
     enrollment = EnrollmentService(identity_manager, enabled=enroll_enabled, log=log)
+    chat_enabled = os.environ.get("MPX_CLOUD_CHAT", "").lower() in ("1", "true", "yes") or bool(cloud.get("chat", False))
+    cloud_chat = CloudChatService(identity_manager, enabled=chat_enabled, log=log)
 except (IdentityError, ValueError):
     log("cloud identity configuration is invalid; enrollment is disabled")
 
@@ -103,7 +107,8 @@ esp_api.register(ui.app, link, settings, log,
                         lambda app: camera.register(app, log),      # the camera window (camera.py)
                         lambda app: _face(app),                     # "Look at me" (face_track.py)
                         lambda app: _voice(app)],                   # headset sounds + voice commands
-                 identity=identity_manager)
+                 identity=identity_manager,
+                 cloud_chat=cloud_chat)
 if enrollment is not None:
     enrollment.start()
 log("web app on port 7000; waiting for the sketch")
