@@ -35,11 +35,13 @@
   <tr>
     <td valign="top">
       <b>Acrobatics</b><br>
-      Side flips and backflips, with the face on its screen reacting to each move.
+      Side flips and backflips, with the face on its screen reacting to each move. Walk, trot and turn
+      with the joystick in the web app.
     </td>
     <td valign="top">
-      <b>Agile on its feet</b><br>
-      Walks, trots, turns and climbs steps. Drive it with the joystick in the web app.
+      <b>Reinforcement learning</b><br>
+      Climbs steps, keeps its balance when pushed and gets back up after a fall, driven by neural
+      networks trained in simulation. Train your own and load it with one command.
     </td>
   </tr>
 </table>
@@ -58,18 +60,13 @@
 
 <table>
   <tr>
-    <td width="33%" valign="top">
-      <b>Reinforcement learning</b><br>
-      A neural-network walker keeps the robot on its feet when it is pushed, and a trained get-up brings
-      it back after a fall. Train your own walk in simulation and load it with one command.
-    </td>
-    <td width="33%" valign="top">
+    <td width="50%" valign="top">
       <b>Talk to it</b><br>
       Ask Pupper to do something, by text or voice. It answers and acts: walks, poses, shows faces.
       The agent runs on the robot with MangDang's model or your own API key. With a Bluetooth headset
       it also follows spoken commands offline.
     </td>
-    <td width="33%" valign="top">
+    <td width="50%" valign="top">
       <b>Marketplace skills</b><br>
       Install moves and behaviours from the Store, or write your own in C and upload them with the SDK.
       Skills run in a sandbox; the robot's safety limits always stay in charge.
