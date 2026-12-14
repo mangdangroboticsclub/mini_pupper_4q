@@ -23,6 +23,7 @@
 
 #include "shim_esp.h"
 #include "robot.h"
+#include "moves_4q.h"   /* the 4Q's own moves: backflips exempt from the battery limit */
 #include "driver_board.h"
 #include "battery.h"
 #include "mcu_display.h"

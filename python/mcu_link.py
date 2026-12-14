@@ -27,6 +27,14 @@ FW_EXPECTED = 6
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
+def _rl_running():
+    try:
+        import policy_net
+        return policy_net.running()
+    except Exception:
+        return False
+
+
 def parse_hello(s):
     out = {}
     for kv in str(s).split(";"):
@@ -248,6 +256,8 @@ class McuLink:
             # watch for a sketch restart (it would wait for the settings again)
             while True:
                 time.sleep(3.0)
+                if _rl_running():
+                    continue          # an RL run: keep the Bridge for its steps
                 try:
                     h = parse_hello(Bridge.call("mp_hello", timeout=3))
                 except Exception:

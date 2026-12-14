@@ -566,6 +566,14 @@ class RobotVoice:
     def _headset_watch(self):
         """what the panel shows about the headset, every 3 s"""
         while True:
+            try:
+                import policy_net
+                busy = policy_net.running()
+            except Exception:
+                busy = False
+            if busy:                    # an RL run: no PipeWire scan (keeps the CPU for its steps)
+                time.sleep(3.0)
+                continue
             d = audio_devices()
             if d is None:
                 h = {"state": "no_pipewire"}

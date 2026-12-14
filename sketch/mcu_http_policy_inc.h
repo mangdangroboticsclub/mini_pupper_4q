@@ -133,6 +133,24 @@ esp_err_t send_json(httpd_req_t *req, const char *status, cJSON *o)
     return err;
 }
 
+/* port_from_esp.py: the short answer to "cmd" / "keepalive" during a run (UNO Q: keeps the Bridge free) */
+esp_err_t run_brief_reply(httpd_req_t *req)
+{
+    mpx_policy_status_t st;
+    mpx_policy_get_status(&st);
+    char tilt[16] = "null";
+    if (std::isfinite(st.tilt_deg)) snprintf(tilt, sizeof(tilt), "%.1f", static_cast<double>(st.tilt_deg));
+    char b[224];
+    snprintf(b, sizeof(b), "{\"brief\":true,\"ok\":true,\"active\":%s,\"state\":\"%s\",\"phase\":\"%s\","
+             "\"steps\":%lu,\"late_steps\":%lu,\"tilt_deg\":%s,\"getups\":%lu,\"getups_ok\":%lu}",
+             st.state != MPX_POLICY_IDLE ? "true" : "false", mpx_policy_state_name(st.state), phase_name(st.state),
+             static_cast<unsigned long>(st.steps), static_cast<unsigned long>(st.late_steps), tilt,
+             static_cast<unsigned long>(st.getups), static_cast<unsigned long>(st.getups_ok));
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_sendstr(req, b);
+}
+
 esp_err_t status_reply(httpd_req_t *req, const char *status, const char *error)
 {
     cJSON *o = cJSON_CreateObject();
@@ -507,11 +525,15 @@ esp_err_t policy_post_handler(httpd_req_t *req)
     }
     if (strcmp(action, "cmd") == 0) {
         mpx_policy_keepalive();
-        if (mpx_policy_active()) mpx_policy_set_cmd(vx, vy, wz);
+        if (mpx_policy_active()) {
+            mpx_policy_set_cmd(vx, vy, wz);
+            return run_brief_reply(req);   /* port_from_esp.py: short during a run */
+        }
         return status_reply(req, "200 OK", nullptr);
     }
     if (strcmp(action, "keepalive") == 0) {
         mpx_policy_keepalive();
+        if (mpx_policy_active()) return run_brief_reply(req);   /* port_from_esp.py: short during a run */
         return status_reply(req, "200 OK", nullptr);
     }
     if (strcmp(action, "stop") == 0) {

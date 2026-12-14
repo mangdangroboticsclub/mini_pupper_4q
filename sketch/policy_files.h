@@ -4,9 +4,9 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-extern const uint8_t mpx_pol_default[2008];
+extern const uint8_t mpx_pol_default[12148];
 #define default_mpxp_start (mpx_pol_default)
-#define default_mpxp_end (mpx_pol_default + 2008)
+#define default_mpxp_end (mpx_pol_default + 12148)
 extern const uint8_t mpx_pol_getup_sku1[4924];
 #define getup_sku1_mpxp_start (mpx_pol_getup_sku1)
 #define getup_sku1_mpxp_end (mpx_pol_getup_sku1 + 4924)
@@ -15,18 +15,6 @@ extern const uint8_t mpx_pol_sku1v2_recovery[12148];
 #define sku1v2_recovery_mpxp_start (mpx_pol_sku1v2_recovery)
 #define sku1v2_recovery_mpxp_end (mpx_pol_sku1v2_recovery + 12148)
 #define MPX_POLICY_HAVE_SKU1V2_RECOVERY 1
-extern const uint8_t mpx_pol_getup[4516];
-#define getup_mpxp_start (mpx_pol_getup)
-#define getup_mpxp_end (mpx_pol_getup + 4516)
-#define MPX_POLICY_HAVE_GETUP 1
-extern const uint8_t mpx_pol_sku2_recovery[12148];
-#define sku2_recovery_mpxp_start (mpx_pol_sku2_recovery)
-#define sku2_recovery_mpxp_end (mpx_pol_sku2_recovery + 12148)
-#define MPX_POLICY_HAVE_SKU2_RECOVERY 1
-extern const uint8_t mpx_pol_sku2_stairs[11728];
-#define sku2_stairs_mpxp_start (mpx_pol_sku2_stairs)
-#define sku2_stairs_mpxp_end (mpx_pol_sku2_stairs + 11728)
-#define MPX_POLICY_HAVE_SKU2_STAIRS 1
 #ifdef __cplusplus
 }
 #endif

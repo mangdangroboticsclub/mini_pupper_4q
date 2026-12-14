@@ -22,7 +22,7 @@ it again:
   * the robot and Servo Studio routes of http_server.cc become mcu_http_routes_inc.h,
     served over the Bridge (mcu_http.cpp) so their JSON is byte-for-byte the ESP's.
 
-Hand-written files (shim_esp.*, spi_port.cpp, imu_port.cpp, imu_remap.*, nvs_cache.*, mcu_http.cpp,
+Hand-written files (moves_4q.h, moves_4q_inc.h, shim_esp.*, spi_port.cpp, imu_port.cpp, imu_remap.*, nvs_cache.*, mcu_http.cpp,
 tj_stream.*, board_config.h, mpx_math.h, sketch.ino) are not touched.
 """
 import os
@@ -101,6 +101,78 @@ def replace_function(text, signature_regex, new_body_with_signature):
     return text[:start] + new_body_with_signature + text[end:]
 
 
+def hook_4q_robot(t):
+    """robot.cc: the 4Q's own moves (sketch/moves_4q.h, hand-written) - backflips that need a full battery are
+    not refused by the backflip battery limit"""
+    t = t.replace('#include "robot.h"\n', '#include "robot.h"\n#include "moves_4q.h"   /* port_from_esp.py: the 4Q\'s own moves */\n', 1)
+    old = '    if (!name || std::strncmp(name, "backflip", 8) != 0) return false;\n'
+    assert t.count(old) == 1, "robot.cc: battery_refuses() changed: update port_from_esp.py"
+    t = t.replace(old, '    if (!name || std::strncmp(name, "backflip", 8) != 0 || mpx_4q_full_battery_move(name)) return false;\n', 1)
+    # plain "backflip" (voice, the SDK) is the 4Q's one backflip, backflip2 (moves_4q_inc.h)
+    old = re.search(r'constexpr const char \*BACKFLIP_DEFAULT = "[a-z0-9_]+";', t)
+    assert old, "robot.cc: BACKFLIP_DEFAULT changed: update port_from_esp.py"
+    return t.replace(old.group(0), 'constexpr const char *BACKFLIP_DEFAULT = "backflip2";   /* port_from_esp.py: the 4Q\'s one backflip (moves_4q_inc.h) */', 1)
+
+
+def hook_4q_presets(t):
+    """moves_mpe.inc: the 4Q's own frame presets (sketch/moves_4q_inc.h, hand-written) after the ESP's"""
+    assert t.count("\nstruct BfPreset {\n") == 1 and t.count("};\nconstexpr int BF_NPRESETS") == 1, \
+        "moves_mpe.inc: BF_PRESETS changed: update port_from_esp.py"
+    t = t.replace("\nstruct BfPreset {\n", '\n#include "moves_4q_inc.h"   /* port_from_esp.py: the 4Q\'s own presets */\n\nstruct BfPreset {\n', 1)
+    return t.replace("};\nconstexpr int BF_NPRESETS", "    MOVES_4Q_BF_PRESETS   // port_from_esp.py: moves_4q_inc.h\n};\nconstexpr int BF_NPRESETS", 1)
+
+
+def hook_short_reply(t):
+    """http_policy.cc: during a run, "cmd" and "keepalive" answer with the run's live values only (~150 bytes:
+    {"brief":true, state, phase, steps, late_steps, tilt_deg, getups, getups_ok}) instead of the whole status
+    (~1 KB). On the UNO Q every reply crosses the Bridge's serial link, the same link the network's 20 ms round
+    trips use: a 1 KB status (every second from the keep-alive, then every 3 s from a poll) made about one in
+    four of them late. The app merges a brief reply into the status it has (assets/m.js) and polls nothing else
+    during a run; a reply after the run has ended is the full status again."""
+    old = "esp_err_t status_reply(httpd_req_t *req, const char *status, const char *error)\n{\n"
+    assert t.count(old) == 1, "http_policy.cc: status_reply() changed: update port_from_esp.py"
+    t = t.replace(old,
+        '/* port_from_esp.py: the short answer to "cmd" / "keepalive" during a run (UNO Q: keeps the Bridge free) */\n'
+        "esp_err_t run_brief_reply(httpd_req_t *req)\n{\n"
+        "    mpx_policy_status_t st;\n"
+        "    mpx_policy_get_status(&st);\n"
+        "    char tilt[16] = \"null\";\n"
+        "    if (std::isfinite(st.tilt_deg)) snprintf(tilt, sizeof(tilt), \"%.1f\", static_cast<double>(st.tilt_deg));\n"
+        "    char b[224];\n"
+        "    snprintf(b, sizeof(b), \"{\\\"brief\\\":true,\\\"ok\\\":true,\\\"active\\\":%s,\\\"state\\\":\\\"%s\\\",\\\"phase\\\":\\\"%s\\\",\"\n"
+        "             \"\\\"steps\\\":%lu,\\\"late_steps\\\":%lu,\\\"tilt_deg\\\":%s,\\\"getups\\\":%lu,\\\"getups_ok\\\":%lu}\",\n"
+        "             st.state != MPX_POLICY_IDLE ? \"true\" : \"false\", mpx_policy_state_name(st.state), phase_name(st.state),\n"
+        "             static_cast<unsigned long>(st.steps), static_cast<unsigned long>(st.late_steps), tilt,\n"
+        "             static_cast<unsigned long>(st.getups), static_cast<unsigned long>(st.getups_ok));\n"
+        '    httpd_resp_set_type(req, "application/json");\n'
+        '    httpd_resp_set_hdr(req, "Cache-Control", "no-store");\n'
+        "    return httpd_resp_sendstr(req, b);\n}\n\n" + old, 1)
+    old = ('    if (strcmp(action, "cmd") == 0) {\n'
+           '        mpx_policy_keepalive();\n'
+           '        if (mpx_policy_active()) mpx_policy_set_cmd(vx, vy, wz);\n'
+           '        return status_reply(req, "200 OK", nullptr);\n'
+           '    }\n'
+           '    if (strcmp(action, "keepalive") == 0) {\n'
+           '        mpx_policy_keepalive();\n'
+           '        return status_reply(req, "200 OK", nullptr);\n'
+           '    }\n')
+    assert t.count(old) == 1, "http_policy.cc: the cmd / keepalive actions changed: update port_from_esp.py"
+    return t.replace(old,
+           '    if (strcmp(action, "cmd") == 0) {\n'
+           '        mpx_policy_keepalive();\n'
+           '        if (mpx_policy_active()) {\n'
+           '            mpx_policy_set_cmd(vx, vy, wz);\n'
+           '            return run_brief_reply(req);   /* port_from_esp.py: short during a run */\n'
+           '        }\n'
+           '        return status_reply(req, "200 OK", nullptr);\n'
+           '    }\n'
+           '    if (strcmp(action, "keepalive") == 0) {\n'
+           '        mpx_policy_keepalive();\n'
+           '        if (mpx_policy_active()) return run_brief_reply(req);   /* port_from_esp.py: short during a run */\n'
+           '        return status_reply(req, "200 OK", nullptr);\n'
+           '    }\n', 1)
+
+
 def port_robot(esp):
     rdir = os.path.join(esp, "main", "robot")
     # ---- straight copies (plumbing only)
@@ -148,6 +220,7 @@ def port_robot(esp):
     # the App Lab build copies only .c/.cpp/.h/... into its build folder, not .inc
     assert '#include "moves_mpe.inc"' in t
     t = t.replace('#include "moves_mpe.inc"', '#include "moves_mpe_inc.h"')
+    t = hook_4q_robot(t)
     write("robot.cpp", HEADER_NOTE.format(src="main/robot/robot.cc") + with_math(t))
 
     # ---- moves_mpe.inc: the TrajOpt player reads streamed rows, not a table in flash
@@ -180,6 +253,7 @@ def port_robot(esp):
     tp = tp.replace(old_end, "    tj_stream_close();\n" + old_end, 1)
     t = t[:body_start] + tp + t[body_end:]
     assert "deg10[" not in t.replace("deg10[12]", ""), "another reader of the TrajOpt rows: update port_from_esp.py"
+    t = hook_4q_presets(t)
     write("moves_mpe_inc.h", HEADER_NOTE.format(src="main/robot/moves_mpe.inc") + t)
 
     # ---- driver_board.c: protocol kept, SPI plumbing replaced
@@ -327,8 +401,11 @@ def port_display(esp):
         write(dst, note.format(src="main/robot/" + src_) + with_math(plumb(read(os.path.join(esp, "main", "robot", src_)))))
 
 
-POLICY_FILES = ("default", "getup_sku1", "sku1v2_recovery",   # what firmware-dev builds in (main/rl/policies)
-                "getup", "sku2_recovery", "sku2_stairs")      # SKU2's (mpv2onlyRL main/rl/policies): kept in python/policies
+# The UNO Q version runs the Mini Pupper 4Q's own policies only (mini_pupper_4_rl sku4q_walker / sku4q_getup, exported
+# with tools/policy/export_mpxp.py, the robot field "sku1": the 4Q has the SKU1's legs and runs as "sku1",
+# board_config.h). They sit in firmware-dev's built-in slots: the walk ("default"), the recovery walker
+# ("sku1v2_recovery", the same walker) and its get-up ("getup_sku1"). No SKU1 or SKU2 policies.
+POLICY_FILES = ("default", "getup_sku1", "sku1v2_recovery")   # python/policies: the 4Q's
 MPXP_FLAG_REMOTE = 0x40000000
 KEEP_FIXTURES = 6       # of the file's 32: the MCU checks Linux's network against these at every load
 
@@ -357,7 +434,8 @@ def strip_policy(data):
 
 def write_policy_files(rdir):
     """policy_files.c/.h: the built-in files without their weights (MCU), the full files in python/policies (Linux).
-    A file firmware-dev does not have (SKU2's) is taken from python/policies, where it was put by hand."""
+    python/policies wins: the 4Q's policies are put there by hand under firmware-dev's slot names, and a re-port must
+    not replace them with firmware-dev's SKU1 files. firmware-dev's file is used only for a slot with none there."""
     out_c = ['/* GENERATED by tools/port_from_esp.py: firmware-dev main/rl/policies/*.mpxp without their weights',
              ' * (MPXP_FLAG_REMOTE). The full files are python/policies/: Linux runs the networks. */',
              '#include "policy_files.h"', '']
@@ -368,12 +446,12 @@ def write_policy_files(rdir):
     for name in POLICY_FILES:
         src = os.path.join(rdir, "policies", name + ".mpxp")
         kept = os.path.join(pdir, name + ".mpxp")
-        if os.path.isfile(src):
+        if os.path.isfile(kept):
+            data = read_bin(kept)
+        elif os.path.isfile(src):
             data = read_bin(src)
             with open(kept, "wb") as f:
                 f.write(data)
-        elif os.path.isfile(kept):
-            data = read_bin(kept)
         else:
             print("  (no %s.mpxp in firmware-dev or python/policies)" % name)
             continue
@@ -468,7 +546,7 @@ def port_policy(esp):
     table = "#define MPX_ROUTES_POLICY \\\n" + "\n".join('    { "%s", "%s", %s }, \\' % (m, u, f) for u, m, f in routes) + "\n    /* end */\n"
     write("mcu_http_policy_inc.h", HEADER_NOTE.format(src="main/network/http_policy.cc (handlers)") +
           "/* Included by mcu_http.cpp inside its own namespace, after the httpd shim. */\n" +
-          no_files(plumb(body)) + "\n" + table)
+          hook_short_reply(no_files(plumb(body))) + "\n" + table)
 
     # cJSON (ESP-IDF's json component; the same library)
     cj = os.path.join(esp, "managed_components", "cjson")
@@ -564,6 +642,10 @@ def port_http(esp):
         block(r"^static int studio_qint", r"^/\* ═+\n?$|^ \*  WiFi config API"),
     ]
     body = "\n\n".join(parts)
+    # backflips that need a full battery (sketch/moves_4q.h, included by mcu_http.cpp)
+    old_bf = '    if (mode.compare(0, 8, "backflip") == 0) {\n'
+    assert body.count(old_bf) == 1, "the gait route's battery check changed: update port_from_esp.py"
+    body = body.replace(old_bf, '    if (mode.compare(0, 8, "backflip") == 0 && !mpx_4q_full_battery_move(mode.c_str())) {\n', 1)
     # the WiFi banner's opening line ends the studio block one line late
     body = re.sub(r"\n/\* ═+\s*$", "\n", body)
     # the route table: the ESP's register_api() lines whose handler came along

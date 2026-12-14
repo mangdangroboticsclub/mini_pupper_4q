@@ -722,6 +722,8 @@ static const uint16_t BF_T13_MOVE [9] = {  1000,   600,    16,    27,    61,    
 static const uint16_t BF_T13_DELAY[9] = {   500,   300,    20,    52,    41,    94,    44,   162,   300 };
 static const uint8_t  BF_T13_BLEND[9] = {   100,   100,   100,   100,   100,   100,   100,   100,   100 };
 
+#include "moves_4q_inc.h"   /* port_from_esp.py: the 4Q's own presets */
+
 struct BfPreset {
     const char     *name;       // wire name
     const char     *note;
@@ -765,6 +767,7 @@ const BfPreset BF_PRESETS[] = {
       BF_T12_REF, &BF_T12_DELTA[0][0], BF_T12_MOVE, BF_T12_DELAY, BF_T12_BLEND, 5, 6 },
     { "backflip_k7_405_l2d3", "Backflip safe with screen (K7 405 L2D3): L2 push + landing that keeps the display off the floor (minipupperesp), Strong", 9,
       BF_T13_REF, &BF_T13_DELTA[0][0], BF_T13_MOVE, BF_T13_DELAY, BF_T13_BLEND, 5, 6 },
+    MOVES_4Q_BF_PRESETS   // port_from_esp.py: moves_4q_inc.h
 };
 constexpr int BF_NPRESETS = sizeof(BF_PRESETS) / sizeof(BF_PRESETS[0]);
 constexpr int BF_MAX_FRAMES = 32;

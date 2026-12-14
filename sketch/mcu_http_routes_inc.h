@@ -159,7 +159,7 @@ static esp_err_t api_robot_gait(httpd_req_t *req)
 
     robot::GaitCmd cmd = robot::GaitCmd::None;
     // A backflip on a battery fuller than CONFIG_APP_BACKFLIP_MAX_MV: say why (robot/battery.cc).
-    if (mode.compare(0, 8, "backflip") == 0) {
+    if (mode.compare(0, 8, "backflip") == 0 && !mpx_4q_full_battery_move(mode.c_str())) {
         char why[128];
         if (mpx_battery_backflip_refusal(why, sizeof(why), true)) {
             ESP_LOGW(TAG, "POST /v1/robot/gait  %s refused: %s", mode.c_str(), why);

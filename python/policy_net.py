@@ -18,6 +18,7 @@ import glob
 import os
 import struct
 import threading
+import time
 
 import numpy as np
 
@@ -27,6 +28,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 OBS = 45
 ACT = 12
 TERMS = (0, 3, 6, 9, 21, 33, 45)
+
+_last_fwd = [0.0]
+
+
+def running(within=1.0):
+    """True while an RL run is going (a pol_fwd in the last second): the 3 s background jobs
+    (mcu_link's mp_hello check, voice's headset scan) wait, so no 20 ms step is answered late"""
+    return time.monotonic() - _last_fwd[0] < within
 
 
 def fnv1a(name):
@@ -113,6 +122,7 @@ class Policies:
         return True
 
     def fwd(self, net_id, seq, flag, obs):
+        _last_fwd[0] = time.monotonic()
         net = self.nets.get(int(net_id))
         if net is None:
             return b""

@@ -17,3 +17,5 @@ logs/
 .host_net
 .mpx_run/
 *.part
+
+python/_removed_policies/
