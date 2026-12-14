@@ -7,6 +7,8 @@ Runs the Mini Pupper firmware (**firmware-dev**, written for the ESP32-S3) on an
 - **Real-time control on the MCU** - gaits, servo frames, sensors, display and every RL safety rule.
 - **Compute and connectivity on Linux** - web app, settings, RL networks, large move tables, Wi-Fi.
 - **One codebase** - the robot, display and RL code is firmware-dev's own, ported by `tools/port_from_esp.py`.
+- **Cloud, skills and chat** - the robot's cloud identity, the Marketplace's skills, the Pupper chat (Local brain or
+  cloud) and the SDK's `mpx` commands work as on firmware-dev ([Cloud, skills and the Local brain](#cloud-skills-and-the-local-brain)).
 
 ## Architecture
 
@@ -99,6 +101,8 @@ compiles unchanged.
 | Move streaming | `tj_stream.cpp` | receives move rows during a move |
 | Settings cache | `nvs_cache.cpp` | settings copy in the MCU's flash |
 | ESP-IDF shim | `shim_esp.cpp`, `shim_i2c.cpp` | ESP-IDF API on Zephyr |
+| Skill host | `skill_host.cpp` | a Marketplace skill's robot calls (move, pose, display ...), batched from Linux; its dead-man |
+| Agent tools | `agent_tools.cpp` | the Local brain's robot tools (robot_move, robot_pose, display_* ...) |
 
 **Linux - QRB2210, Debian** (an App Lab app, brick `arduino:web_ui`, port 7000).
 
@@ -117,6 +121,13 @@ compiles unchanged.
 | Voice and sounds | `voice.py`, `voice_ui.js` | headset sounds, voice commands (Vosk), Hold to talk |
 | Home card | `home_ui.js` | the Camera & voice card on the web app's home screen |
 | Headset | `tools/setup_bt_audio.sh`, `tools/mpx_bt_reconnect.sh`, `tools/mpx-bt.service` | Bluetooth audio setup, pairing, reconnect |
+| Cloud identity | `identity.py`, `certs/` | the robot's ID from the MCU's hardware UID, enrollment, `/v1/gateway/config` |
+| Cloud chat | `cloud_chat.py`, `claw/hub.py` | the Pupper chat: the cloud gateway (encrypted websocket) or the Local brain |
+| Marketplace | `marketplace.py` | the Store's proxy (browse, buy, download) |
+| Skills | `claw/sandbox.py`, `claw/mcu.py`, `claw/mpxe.py`, `claw/registry.py`, `claw/perms.py` | runs WebAssembly skills (wasmtime, ABI v9); `.mpxe` decryption; permissions |
+| Robot files, Lua | `claw/fs.py`, `claw/lua_rt.py`, `claw/api.py` | the ESP's LittleFS as `fs/`; Lua scripts (the Store's installs); `/v1/skills`, `/v1/fs`, `/v1/lua` |
+| Local brain | `claw/agent.py`, `claw/llm.py`, `claw/tools.py`, `claw/skills/` | ESP-Claw's agent: the model, the robot tools, the skill docs |
+| RL upload | `claw/rl_upload.py` | `mpx rl upload`: the uploaded walk "custom" |
 
 ### Inter-processor interface (Bridge)
 
@@ -135,6 +146,10 @@ Arduino Router Bridge: MsgPack RPC over the internal UART `/dev/ttyHS1`, set to
 | `pol_obs_put`, `pol_fwd` | MCU &rarr; Linux | RL step: observation in, 12 actions out |
 | `mp_spi`, `mp_imu`, `mp_imu_map` | Linux &rarr; MCU | diagnostics: servo bus, IMU, IMU mount map |
 | `mp_log` | MCU &rarr; Linux | robot log lines (`/unoq/log`) |
+| `mp_hw_id` | Linux &rarr; MCU | the MCU's hardware UID (the robot's cloud identity) |
+| `mp_sk` | Linux &rarr; MCU | a skill's robot calls, batched (binary, at most 168 B a request) |
+| `mp_tool_put`, `mp_tool`, `mp_tool_more` | Linux &rarr; MCU | a Local brain tool call; reply in chunks |
+| `mp_pol_begin`, `mp_pol_put`, `mp_pol_end`, `mp_pol_clear`, `mp_pol_crc` | Linux &rarr; MCU | an uploaded walk (without its weights) into the MCU's RAM |
 
 ### Fault behaviour
 
@@ -178,7 +193,10 @@ Arduino Router Bridge: MsgPack RPC over the internal UART `/dev/ttyHS1`, set to
    starting at power-on.) Run this again whenever `sketch/` changes.
 3. The Linux side: copy `python`, `assets`, `tools`, `app.yaml` to
    `~/ArduinoApps/mpx_unoq/` (and no `sketch` folder there), then
-   `arduino-app-cli app restart ~/ArduinoApps/mpx_unoq`.
+   `arduino-app-cli app restart ~/ArduinoApps/mpx_unoq`. Restart it the same way after
+   copying any Python file: the app reads its code only when it starts. The first start
+   installs `python/requirements.txt` (numpy, cryptography, websockets, wasmtime, lupa):
+   the board needs internet then.
 4. Make it start by itself at power-on (the start script is in `tools/`):
 
        cp ~/ArduinoApps/mpx_unoq/tools/mpx_start.sh ~/ && chmod +x ~/mpx_start.sh
@@ -258,10 +276,10 @@ chosen one is sent into the MCU's RAM (a few seconds) and played from there.
 
 ## RL
 
-The three policies firmware-dev builds in are here: the walk (`default.mpxp`,
-"walk"), the SKU1 v2 recovery walker (`sku1v2_recovery`, the RL page's
-Balance + get up / keep up) and its get-up (`getup_sku1`). The RL page works as
-on the ESP.
+The 4Q's own policies are built in: its recovery walker (`sku4q_recovery_walker`, in the
+slots "walk" (`default.mpxp`) and `sku1v2_recovery`, the RL page's Balance + get up / keep up)
+and its get-up (`sku4q_recovery_getup`, `getup_sku1.mpxp`). The 4Q runs as an "sku1" robot
+(the SKU1's legs and IMU frame). The RL page works as on the ESP.
 
 The networks themselves (0.13 - 0.77 MB of weights each) do not fit the MCU: it
 keeps the files without their weights (`sketch/policy_files.c`) and, at every
@@ -283,6 +301,51 @@ observation goes over the Bridge.
 - If Linux does not answer a step, the runner stops the run as on the ESP for a
   bad network output (graceful stop, or limp in a get-up).
 
+### Uploaded walks (`mpx rl upload`)
+
+A walk exported with the SDK (or bought in the Store) is loaded as the policy "custom":
+
+    mpx rl upload my_walk.mpxp --ip <board IP> --port 7000
+    mpx rl run --vx 0.05 --seconds 5 --ip <board IP> --port 7000     # robot on a stand first
+    mpx rl remove --ip <board IP> --port 7000
+
+Linux keeps the full file (`fs/rl/custom.mpxp`) and runs its network; the MCU gets the file
+without its weights, in RAM (`mp_pol_*`). After a reset the robot is on its built-in walk
+again and the copy is handed over, not selected (`mpx rl use custom` selects it).
+
+- **Taken:** walks for "sku1" ("sku4q" is relabelled), format 1, and format 2 walks whose skill
+  block is a continuous walk with the format 1 inputs (gyro, gravity, command, joint pos,
+  joint vel, previous action), e.g. the KAIST bound. The block is dropped on the robot, which
+  gives the same file as `mpx rl export --format 1`. What it said that format 1 cannot carry
+  is kept in `fs/rl/custom.json` and applied while "custom" drives: **forward only** (the
+  stick's backward, sideways and turn are held at 0; the heading is held) and a run limit.
+- **Refused, with the reason:** get-ups, one-shot skills (jumps, tricks), format 2 files with
+  other inputs (clock, phase, heading error), SKU2 policies. The previous "custom" stays.
+- A name that clashes with a built-in gets `~up` (e.g. `sku4q_recovery_walker~up`).
+
+## Cloud, skills and the Local brain
+
+From the `cloud-integration` branch, merged into `main`, plus a port of firmware-dev's
+skills runtime and ESP-Claw:
+
+- **Identity:** the robot's ID (`MPX-...`) comes from the MCU's hardware UID; the key is in
+  `.identity/` (never in git). Check: `http://<board>:7000/v1/gateway/config`.
+- **Marketplace skills:** the Store installs skills as on the ESP (its Lua deploy scripts,
+  `.mpxe` encrypted for this robot); they run on Linux in wasmtime and move the robot through
+  the MCU (`mp_sk`), with the ESP's dead-man (3 s) and watchdog (60 s). A skill's movement
+  name works from the web app's move buttons.
+- **SDK:** the `mpx` commands talk to port 7000: `--ip <board IP> --port 7000` (a space
+  before 7000), or `MPX_HOST` / `MPX_PORT`. `mpx move build / upload / run`, `mpx rl ...`.
+- **Pupper chat:** the Local brain (ESP-Claw's agent: the model through the MangDang gateway,
+  or your own OpenAI- / Anthropic-compatible key; robot tools and skill docs), or the cloud
+  chat. The microphone needs a secure page: over plain http, in Chrome set
+  `chrome://flags/#unsafely-treat-insecure-origin-as-secure` to `http://<board IP>:7000`.
+- **Not here yet:** subagents, scheduler and memory; a skill's music and microphone;
+  OpenClaw's cloud Lua commands; `display_draw` draws at most 48 shapes.
+- **Tests:** `tools/claw_test/run.sh` (Linux or WSL: g++, clang + wasm-ld, pytest) runs the
+  real `skill_host.cpp` / `agent_tools.cpp` over a fake robot, real WebAssembly skills and the
+  RL upload; `python/test_*.py` are the cloud code's own tests.
+
 ## Where things are kept
 
 - `nvs.json` (app folder): what the ESP kept in NVS - calibration, config, current
@@ -295,6 +358,10 @@ observation goes over the Bridge.
 - `voice.json`: voice and sound settings. `sounds/`: your own sounds (optional).
 - `.pylibs/`, `models/`: the speech engine (vosk) and its model, and the face engine
   (onnxruntime), installed from the web app when first used.
+
+- `.identity/`: the robot's cloud identity (its key). `fs/`: the robot's own files, as the
+  ESP's LittleFS - installed skills, the Local brain's sessions (`fs/agent/`), the uploaded
+  walk (`fs/rl/custom.mpxp`, `custom.json`).
 
 None of these are in git (`.gitignore`): they are the board's own.
 
@@ -311,6 +378,8 @@ None of these are in git (`.gitignore`): they are the board's own.
 - `http://<board>:7000/v1/camera/status` - the camera: on/off, frame rate, the last error.
 - `http://<board>:7000/v1/voice/status` - headset, microphone, what it heard, the robot's last answer.
 - `http://<board>:7000/v1/face/status` - Look at me: on, sees a face, the head's yaw / pitch, detections per second.
+- `http://<board>:7000/v1/gateway/config` - the cloud identity and enrollment.
+- `http://<board>:7000/v1/skills/list` - installed skills. `http://<board>:7000/v1/policy` - RL: the policies, "custom" included.
 - `bash tools/setup_camera.sh --check` and `bash tools/setup_bt_audio.sh status` - on the board.
 
 ## Updating from firmware-dev
