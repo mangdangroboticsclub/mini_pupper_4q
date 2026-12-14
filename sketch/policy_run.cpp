@@ -2193,6 +2193,12 @@ const Builtin BUILTINS[] = {
 #endif
 };
 constexpr int N_BUILTINS = static_cast<int>(sizeof(BUILTINS) / sizeof(BUILTINS[0]));
+
+/* port_from_esp.py (UNO Q): "custom", in RAM, after the built-ins (mpx_policy_custom_set) */
+Builtin s_custom = { "custom", nullptr, nullptr };
+uint8_t *s_custom_buf = nullptr;
+int n_slots() { return N_BUILTINS + (s_custom.start ? 1 : 0); }
+const Builtin &slot(int i) { return (i >= 0 && i < N_BUILTINS) ? BUILTINS[i] : s_custom; }
 int s_builtin_sel = -1;  // prospective default until a load or explicit selection
 
 int default_builtin_index()
@@ -2214,7 +2220,8 @@ esp_err_t policy_load_builtin(int bits, char *why, int why_len)
         std::snprintf(why, why_len, "a run is on");
         return ESP_ERR_INVALID_STATE;
     }
-    const Builtin &bi = BUILTINS[s_builtin_sel];
+    if (s_builtin_sel >= n_slots()) s_builtin_sel = default_builtin_index();   /* custom gone */
+    const Builtin &bi = slot(s_builtin_sel);
     const size_t len = static_cast<size_t>(bi.end - bi.start);
     bool owned = false;
     const uint8_t *f = aligned_builtin(bi.start, len, &owned);
@@ -3234,25 +3241,25 @@ extern "C" esp_err_t mpx_policy_bench_start(int bits, char *why, int why_len)
 
 extern "C" int mpx_policy_builtin_count(void)
 {
-    return N_BUILTINS;
+    return n_slots();
 }
 
 extern "C" const char *mpx_policy_builtin_id(int i)
 {
-    return (i >= 0 && i < N_BUILTINS) ? BUILTINS[i].id : nullptr;
+    return (i >= 0 && i < n_slots()) ? slot(i).id : nullptr;
 }
 
 extern "C" const char *mpx_policy_builtin_current(void)
 {
-    return BUILTINS[s_builtin_sel >= 0 ? s_builtin_sel : default_builtin_index()].id;
+    return slot(s_builtin_sel >= 0 && s_builtin_sel < n_slots() ? s_builtin_sel : default_builtin_index()).id;
 }
 
 extern "C" esp_err_t mpx_policy_select(const char *id, char *why, int why_len)
 {
     policy_lock();
     int k = -1;
-    for (int i = 0; i < N_BUILTINS; ++i)
-        if (id && std::strcmp(id, BUILTINS[i].id) == 0) k = i;
+    for (int i = 0; i < n_slots(); ++i)
+        if (id && std::strcmp(id, slot(i).id) == 0) k = i;
     if (k < 0) {
         std::snprintf(why, why_len, "no built-in policy '%s'", id ? id : "");
         policy_unlock();
@@ -3488,4 +3495,75 @@ extern "C" const char *mpx_policy_state_name(mpx_policy_state_t s)
     case MPX_POLICY_CLIMB:    return "CLIMBING";
     }
     return "?";
+}
+
+
+/* ── port_from_esp.py (UNO Q): the uploaded walk ("custom"), its weightless copy in RAM ───────────────────── */
+
+/* Back on a built-in when "custom" is the one loaded, so its buffer can go. */
+static esp_err_t custom_release(char *why, int why_len)
+{
+    if (s_builtin_sel != N_BUILTINS || !s_custom.start) return ESP_OK;
+    if (!s_net.h) {                       /* selected but not loaded: nothing points into the buffer */
+        s_builtin_sel = default_builtin_index();
+        return ESP_OK;
+    }
+    return mpx_policy_select(BUILTINS[default_builtin_index()].id, why, why_len);
+}
+
+/* buf (malloc'd, len bytes) becomes "custom"; it is ours from here, also on a refusal (freed then). Idle only.
+ * Not selected: POST /v1/policy {"action":"policy","name":"custom"} does that, with the usual self-test. */
+extern "C" esp_err_t mpx_policy_custom_set(uint8_t *buf, size_t len, char *why, int why_len)
+{
+    mpxp_header_t hd;
+    const char *err = nullptr;
+    if (!buf || len < sizeof(hd)) err = "too short for a policy file";
+    if (!err) {
+        std::memcpy(&hd, buf, sizeof(hd));
+        if (hd.magic != MPXP_MAGIC) err = "not a policy file";
+        else if (hd.version != MPXP_VERSION) err = "unsupported policy file version";
+        else if (!(hd.flags & MPXP_FLAG_REMOTE)) err = "not a weightless (remote) copy";
+        else if (hd.flags & MPXP_FLAG_GETUP) err = "a get-up, not a walk";
+        else if (hd.total_size != len) err = "its size does not match its header";
+    }
+    if (!err && mpx_policy_active()) err = "a run is on";
+    if (!err && custom_release(why, why_len) != ESP_OK) err = why[0] ? why : "could not leave the uploaded policy";
+    if (err) {
+        if (err != why) std::snprintf(why, why_len, "%s", err);
+        heap_caps_free(buf);
+        return ESP_ERR_INVALID_ARG;
+    }
+    uint8_t *old = s_custom_buf;
+    s_custom.start = buf;
+    s_custom.end = buf + len;
+    s_custom_buf = buf;
+    if (old) heap_caps_free(old);
+    ESP_LOGI(TAG, "uploaded policy '%.48s' here (%u bytes, its network on Linux)", hd.name, static_cast<unsigned>(len));
+    return ESP_OK;
+}
+
+/* "custom" gone (a built-in loaded first when it was the one loaded). */
+extern "C" esp_err_t mpx_policy_custom_clear(char *why, int why_len)
+{
+    if (!s_custom.start) return ESP_OK;
+    if (mpx_policy_active()) {
+        std::snprintf(why, why_len, "a run is on");
+        return ESP_ERR_INVALID_STATE;
+    }
+    const esp_err_t e = custom_release(why, why_len);
+    if (e != ESP_OK) return e;
+    s_custom.start = s_custom.end = nullptr;
+    heap_caps_free(s_custom_buf);
+    s_custom_buf = nullptr;
+    ESP_LOGI(TAG, "uploaded policy removed");
+    return ESP_OK;
+}
+
+/* the crc32 field of the copy held, 0 for none: Linux hands it over only when it differs */
+extern "C" uint32_t mpx_policy_custom_crc(void)
+{
+    if (!s_custom.start) return 0;
+    mpxp_header_t hd;
+    std::memcpy(&hd, s_custom.start, sizeof(hd));
+    return hd.crc32;
 }

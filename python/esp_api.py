@@ -12,8 +12,13 @@ calls the same routes it calls on the ESP. Here they are answered as follows:
                               .mpx_run/wifi_state.json. No "pi" object in status:
                               this robot has no Raspberry Pi link
   /v1/system/stats            Linux CPU and memory, in sys_monitor.cc's shape
+  /v1/marketplace/*           fixed-host Store proxy, including robot ownership and RL artifacts
   /v1/agent/permissions       kept, as on the ESP
-  /v1/chat/ui (WebSocket)     accepted and quiet: no AI agent on this robot yet
+  /v1/chat/ui (WebSocket)     both brains: "Pupper" (local, claw/agent.py) and the encrypted
+                              cloud chat when enabled (cloud_chat.py, through claw/hub.py)
+  /v1/skills /v1/fs /v1/lua /v1/agent/permissions /v1/ai   claw/ (firmware-dev's skills,
+                              Lua and Local brain), added through `extra`
+  /v1/chat/send               REST chat, correlated by session, when cloud chat is enabled
   everything else             404, which the app reads as "this firmware does not
                               have it" and hides (AI, display, voice, skills, RL...)
 """
@@ -25,6 +30,9 @@ import time
 
 from fastapi import Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, Response
+
+from cloud_chat import CloudChatError
+from marketplace import MarketplaceProxy
 
 
 def _json(obj, status=200):
@@ -106,15 +114,22 @@ def _host_ip():
 
 GAIT_LISTENERS = []     # fn(mode) for every move the web app starts (voice.py's sounds)
 MOVE_LISTENERS = []     # fn(why) when the web app moves the robot: moves, sticks, look (face_track.py)
+GAIT_INTERCEPT = []     # fn(mode) -> (status, json) or None: a skill's movement name starts the skill (claw)
+POLICY_UPLOAD = []      # fn(bytes) -> (status, json): POST /v1/policy/upload, the uploaded walk "custom" (claw)
+POLICY_ACTIONS = {}     # action -> fn(body) -> (status, json): POST /v1/policy actions answered on Linux (claw)
+POLICY_FILTERS = []     # fn(body) -> body: POST /v1/policy bodies before the sketch (claw: an uploaded walk's limits)
+POLICY_SELECTED = []    # fn(name) after the sketch took {"action":"policy","name":...} (claw)
 
 
-def register(app, link, settings, log, extra=()):
+def register(app, link, settings, log, extra=(), identity=None, cloud_chat=None):
     """add the routes to the WebUI's FastAPI app, in front of its static files"""
     stats = SysStats()
+    marketplace_proxy = MarketplaceProxy(identity) if identity is not None else None
     before = list(app.router.routes)
 
-    async def forward(request: Request, path: str):
-        body = (await request.body()).decode("utf-8", "replace")
+    async def forward(request: Request, path: str, body=None):
+        if body is None:
+            body = (await request.body()).decode("utf-8", "replace")
         uri = "/v1/" + path + (("?" + request.url.query) if request.url.query else "")
         try:
             status, ctype, text = await asyncio.to_thread(link.http, request.method, uri, body)
@@ -125,6 +140,15 @@ def register(app, link, settings, log, extra=()):
 
     @app.api_route("/v1/robot/{rest:path}", methods=["GET", "POST"])
     async def robot_routes(request: Request, rest: str):
+        if rest == "gait" and request.method == "POST" and GAIT_INTERCEPT:
+            try:
+                mode = json.loads((await request.body()) or b"{}").get("mode", "")
+            except (ValueError, AttributeError):
+                mode = ""
+            for fn in GAIT_INTERCEPT:                # an installed skill's movement (claw/api.py)
+                hit = await asyncio.to_thread(fn, mode) if mode else None
+                if hit:
+                    return _json(hit[1], hit[0])
         r = await forward(request, "robot/" + rest)
         if (rest in ("gait", "joy") and request.method == "POST") or rest in ("look", "attitude"):
             for fn in MOVE_LISTENERS:                # face_track.py lets go of the head
@@ -146,7 +170,33 @@ def register(app, link, settings, log, extra=()):
 
     @app.api_route("/v1/policy", methods=["GET", "POST"])
     async def policy_root(request: Request):
-        r = await forward(request, "policy")
+        send = None
+        body = None
+        if request.method == "POST" and (POLICY_ACTIONS or POLICY_FILTERS or POLICY_SELECTED):
+            try:
+                body = json.loads((await request.body()) or b"{}")
+            except (ValueError, UnicodeDecodeError):
+                body = {}
+            fn = POLICY_ACTIONS.get(body.get("action")) if isinstance(body, dict) else None
+            if fn is not None:
+                status, j = await asyncio.to_thread(fn, body)
+                return _json(j, status)
+            if isinstance(body, dict):
+                b = body
+                for f in POLICY_FILTERS:
+                    try:
+                        b = f(b) or b
+                    except Exception:
+                        pass
+                if b is not body:
+                    send = json.dumps(b, separators=(",", ":"))
+        r = await forward(request, "policy", send)
+        if isinstance(body, dict) and body.get("action") == "policy" and r.status_code == 200:
+            for f in POLICY_SELECTED:
+                try:
+                    f(str(body.get("name", "")))
+                except Exception:
+                    pass
         # "log_file": the last run's log is on Linux now (logs/, the sketch writes it there), not on the MCU
         if request.method == "GET" and os.path.exists(link.log_path("/fs/rl_last_run.csv")):
             try:
@@ -187,6 +237,10 @@ def register(app, link, settings, log, extra=()):
 
     @app.api_route("/v1/policy/{rest:path}", methods=["GET", "POST"])
     async def policy_routes(request: Request, rest: str):
+        if rest == "upload" and request.method == "POST" and POLICY_UPLOAD:
+            data = await request.body()                      # binary: not through forward()
+            status, j = await asyncio.to_thread(POLICY_UPLOAD[0], data)
+            return _json(j, status)
         return await forward(request, "policy/" + rest)
 
     @app.api_route("/v1/studio/{rest:path}", methods=["GET", "POST"])
@@ -303,31 +357,69 @@ def register(app, link, settings, log, extra=()):
     async def system_stats():
         return _json(await asyncio.to_thread(stats.json))
 
-    @app.get("/v1/agent/permissions")
-    async def perms_get():
-        return _json({"ok": True, "allow_writes": bool(settings.get("allow_writes", False))})
+    @app.api_route("/v1/marketplace/{rest:path}", methods=["GET", "POST", "PATCH", "DELETE"])
+    async def marketplace_routes(request: Request, rest: str):
+        if marketplace_proxy is None:
+            return _json({"ok": False, "error": "invalid_cloud_config"}, status=503)
+        body = await request.body()
+        status, content_type, response_body = await asyncio.to_thread(
+            marketplace_proxy.request, request.method, rest, request.url.query, body,
+        )
+        return Response(
+            content=response_body,
+            status_code=status,
+            media_type=content_type,
+            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+        )
 
-    @app.post("/v1/agent/permissions")
-    async def perms_post(request: Request):
-        body = (await request.body()).decode("utf-8", "replace")
-        on, off = '"allow_writes":true' in body.replace(" ", ""), '"allow_writes":false' in body.replace(" ", "")
-        if on == off:
-            return Response('expected {"allow_writes":true|false}', status_code=400)
-        settings["allow_writes"] = on
-        settings.save()
-        return _json({"ok": True, "allow_writes": on})
+    @app.get("/v1/gateway/config")
+    async def gateway_config():
+        if identity is None:
+            return _json({"ok": False, "error": "invalid_cloud_config"}, status=503)
+        return _json(identity.status())
+
+    @app.post("/v1/chat/send")
+    async def chat_send(request: Request):
+        if cloud_chat is None:
+            return _json({"type": "error", "text": "Chat is unavailable"}, status=503)
+        try:
+            body = await request.json()
+            text = body.get("text", "") if isinstance(body, dict) else ""
+            session_id = body.get("session_id", "") if isinstance(body, dict) else ""
+            if not isinstance(session_id, str) or len(session_id) > 64:
+                return _json({"error": "invalid session_id"}, status=400)
+            if not isinstance(text, str) or not text.strip():
+                return _json({"error": "missing text"}, status=400)
+            return _json(await cloud_chat.send_rest(text, session_id))
+        except CloudChatError as exc:
+            return _json({"error": str(exc)}, status=503)
+        except ValueError as exc:
+            return _json({"error": str(exc)}, status=400)
+
+    @app.on_event("startup")
+    async def start_cloud_chat():
+        if cloud_chat is not None:
+            cloud_chat.start()
+
+    @app.on_event("shutdown")
+    async def stop_cloud_chat():
+        if cloud_chat is not None:
+            await cloud_chat.stop()
 
     @app.websocket("/v1/chat/ui")
     async def chat_ws(ws: WebSocket):
-        # The app keeps this socket open for permission prompts from the AI agent,
-        # which this robot does not run: accept it and stay quiet.
+        if cloud_chat is not None:
+            await cloud_chat.handle_client(ws)
+            return
         await ws.accept()
         try:
             while True:
                 await ws.receive_text()
+                await ws.send_text(json.dumps({
+                    "type": "error",
+                    "text": "Chat is unavailable in this Uno Q configuration",
+                }))
         except WebSocketDisconnect:
-            pass
-        except Exception:
             pass
 
     # ── this port's own diagnostics (not ESP routes) ────────────────────

@@ -27,8 +27,11 @@
  * ESP httpd task has (the Servo Studio dump builds a ~900-byte reply). */
 #define UPDATE_THREAD_STACK_SIZE 12288
 #include <Arduino_RouterBridge.h>
+#include <zephyr/drivers/hwinfo.h>
 #include <stdio.h>
 #include <string.h>
+#include <string>
+#include <vector>
 
 #include "shim_esp.h"
 #include "mpx_glue.h"
@@ -76,6 +79,91 @@ static void link_diag(char *b, size_t n)
              (unsigned long)rd32(0x46020C00UL + 0xE8), (unsigned long)(rd32(0x46020C00UL + 0xF4) >> 24));
 }
 
+/* the WebAssembly skills' robot calls (skill_host.cpp) and the Local brain's robot tools
+ * (agent_tools.cpp): python/claw runs the skills and the agent on Linux. Those two files
+ * keep clear of the Arduino headers (their PI macro breaks robot.h), so the Bridge side is here. */
+void mpx_skill_host_init();
+void mpx_skill_host_poll(uint32_t now_ms);
+void mpx_skill_host_run(const uint8_t *data, size_t len, uint32_t now_ms, std::vector<uint8_t> &out);
+bool mpx_tool_put(int offset, const uint8_t *data, size_t len);
+std::string mpx_tool_run(const char *name);
+size_t mpx_tool_more(int offset, uint8_t *out, size_t cap);
+
+Bin mp_sk(Bin req)
+{
+    std::vector<uint8_t> out;
+    mpx_skill_host_run(req.data(), req.size(), millis(), out);
+    Bin b;
+    for (uint8_t v : out) b.push_back(v);
+    return b;
+}
+
+bool mp_tool_put(int offset, Bin data) { return mpx_tool_put(offset, data.data(), data.size()); }
+
+String mp_tool(String name) { return String(mpx_tool_run(name.c_str()).c_str()); }
+
+Bin mp_tool_more(int offset)
+{
+    uint8_t buf[192];
+    const size_t n = mpx_tool_more(offset, buf, sizeof buf);
+    Bin b;
+    for (size_t i = 0; i < n; ++i) b.push_back(buf[i]);
+    return b;
+}
+
+/* "custom": the walk `mpx rl upload` / the Store put on the robot. Linux keeps the file (python/claw/rl_upload.py)
+ * and hands over its weightless copy here, in pieces; policy_run.cpp keeps it in RAM (port_from_esp.py
+ * hook_custom_policy). Selecting it is POST /v1/policy {"action":"policy","name":"custom"}, as for a built-in. */
+extern "C" esp_err_t mpx_policy_custom_set(uint8_t *buf, size_t len, char *why, int why_len);
+extern "C" esp_err_t mpx_policy_custom_clear(char *why, int why_len);
+extern "C" uint32_t mpx_policy_custom_crc(void);
+static uint8_t *g_pol = nullptr;
+static size_t g_pol_len = 0, g_pol_got = 0;
+
+bool mp_pol_begin(int size)
+{
+    if (g_pol) heap_caps_free(g_pol);
+    g_pol = nullptr;
+    g_pol_len = g_pol_got = 0;
+    if (size < 640 || size > 32768) return false;
+    g_pol = static_cast<uint8_t *>(heap_caps_malloc((size_t)size, 0));
+    if (!g_pol) return false;
+    g_pol_len = (size_t)size;
+    return true;
+}
+
+bool mp_pol_put(int offset, Bin data)
+{
+    if (!g_pol || offset < 0 || (size_t)offset != g_pol_got || g_pol_got + data.size() > g_pol_len) return false;
+    memcpy(g_pol + g_pol_got, data.data(), data.size());
+    g_pol_got += data.size();
+    return true;
+}
+
+String mp_pol_end()
+{
+    if (!g_pol || g_pol_got != g_pol_len) return "the copy did not arrive whole";
+    char why[96] = "";
+    uint8_t *buf = g_pol;
+    const size_t len = g_pol_len;
+    g_pol = nullptr;                   /* mpx_policy_custom_set owns it now, also on a refusal */
+    g_pol_len = g_pol_got = 0;
+    return mpx_policy_custom_set(buf, len, why, sizeof why) == ESP_OK ? String("ok") : String(why);
+}
+
+String mp_pol_clear()
+{
+    char why[96] = "";
+    return mpx_policy_custom_clear(why, sizeof why) == ESP_OK ? String("ok") : String(why);
+}
+
+String mp_pol_crc()
+{
+    char b[12];
+    snprintf(b, sizeof b, "%08lx", (unsigned long)mpx_policy_custom_crc());
+    return String(b);
+}
+
 String mp_hello()
 {
     char fmt[16];
@@ -95,6 +183,21 @@ String mp_hello()
              (unsigned long)display_hw_frames(), mpx_gif_loaded(),
              (unsigned long)heap_caps_get_largest_free_block(0));
     return String(b);
+}
+
+String mp_hw_id()
+{
+    uint8_t uid[12];
+    const ssize_t got = hwinfo_get_device_id(uid, sizeof uid);
+    if (got != (ssize_t)sizeof uid) return "";
+    static const char hex[] = "0123456789abcdef";
+    char text[sizeof uid * 2 + 1];
+    for (size_t i = 0; i < sizeof uid; ++i) {
+        text[i * 2] = hex[uid[i] >> 4];
+        text[i * 2 + 1] = hex[uid[i] & 15];
+    }
+    text[sizeof uid * 2] = '\0';
+    return String(text);
 }
 
 /* method, uri (path?query), body -> "status|content-type|total|inline"
@@ -285,6 +388,7 @@ void setup()
     /* The screen first: it shows the boot while Linux starts (~1 min). */
     display_hw_init();
     display_hw_boot_status("Linux is starting");
+    mpx_skill_host_init();             /* the robot asks skill_host.cpp about skills */
 
     /* the settings copy in the MCU's flash: stand up now, Linux follows */
     if (nvs_cache_load()) {
@@ -297,6 +401,7 @@ void setup()
     wait_for_router();                 /* returns once the router on Linux answers */
     Bridge.begin(MPX_BRIDGE_BAUD);
     display_hw_boot_status("Linux is up - waiting for the robot app");
+    Bridge.provide("mp_hw_id", mp_hw_id);
     Bridge.provide("mp_hello", mp_hello);
     Bridge.provide("mp_imu", mp_imu);
     Bridge.provide("mp_imu_map", mp_imu_map);
@@ -310,10 +415,21 @@ void setup()
     Bridge.provide("mp_gif_put", mp_gif_put);
     Bridge.provide("mp_gif_end", mp_gif_end);
     Bridge.provide("mp_net", mp_net);
+    Bridge.provide("mp_sk", mp_sk);
+    Bridge.provide("mp_tool_put", mp_tool_put);
+    Bridge.provide("mp_tool", mp_tool);
+    Bridge.provide("mp_tool_more", mp_tool_more);
+    Bridge.provide("mp_pol_begin", mp_pol_begin);
+    Bridge.provide("mp_pol_put", mp_pol_put);
+    Bridge.provide("mp_pol_end", mp_pol_end);
+    Bridge.provide("mp_pol_clear", mp_pol_clear);
+    Bridge.provide("mp_pol_crc", mp_pol_crc);
 }
 
 void loop()
 {
+    mpx_skill_host_poll(millis());     /* a skill whose Linux side went quiet ends here */
+
     /* start the robot once Linux has given us the saved settings */
     if (g_nvs_done && !g_started) {
         char d[96];                    /* the serial link's registers, working state (app log) */

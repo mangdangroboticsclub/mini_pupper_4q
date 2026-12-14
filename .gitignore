@@ -19,3 +19,7 @@ logs/
 *.part
 
 python/_removed_policies/
+
+# the robot identity (its key) and the robot's own files (bought skills, chat sessions): never commit
+/.identity/
+/fs/

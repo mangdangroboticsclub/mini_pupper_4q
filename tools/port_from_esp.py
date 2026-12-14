@@ -122,6 +122,112 @@ def hook_4q_presets(t):
     return t.replace("};\nconstexpr int BF_NPRESETS", "    MOVES_4Q_BF_PRESETS   // port_from_esp.py: moves_4q_inc.h\n};\nconstexpr int BF_NPRESETS", 1)
 
 
+def hook_custom_policy(t):
+    """policy_run.cc: "custom", the walk `mpx rl upload` (or the Store) put on the robot. On the ESP it is a file on
+    flash; the UNO Q's MCU has no files, so Linux keeps the file (python/claw/rl_upload.py) and hands the MCU its
+    weightless copy into RAM (mpx_policy_custom_set, sketch.ino mp_pol_*). It is one more selectable slot after the
+    built-ins, never picked at boot, and gone after a reset (Linux hands it over again; selecting it stays the
+    owner's choice)."""
+    old = "constexpr int N_BUILTINS = static_cast<int>(sizeof(BUILTINS) / sizeof(BUILTINS[0]));\n"
+    assert t.count(old) == 1, "policy_run.cc: N_BUILTINS changed: update port_from_esp.py"
+    t = t.replace(old, old + """
+/* port_from_esp.py (UNO Q): "custom", in RAM, after the built-ins (mpx_policy_custom_set) */
+Builtin s_custom = { "custom", nullptr, nullptr };
+uint8_t *s_custom_buf = nullptr;
+int n_slots() { return N_BUILTINS + (s_custom.start ? 1 : 0); }
+const Builtin &slot(int i) { return (i >= 0 && i < N_BUILTINS) ? BUILTINS[i] : s_custom; }
+""", 1)
+    pairs = [
+        ("    const Builtin &bi = BUILTINS[s_builtin_sel];\n",
+         "    if (s_builtin_sel >= n_slots()) s_builtin_sel = default_builtin_index();   /* custom gone */\n"
+         "    const Builtin &bi = slot(s_builtin_sel);\n"),
+        ("extern \"C\" int mpx_policy_builtin_count(void)\n{\n    return N_BUILTINS;\n}",
+         "extern \"C\" int mpx_policy_builtin_count(void)\n{\n    return n_slots();\n}"),
+        ("    return (i >= 0 && i < N_BUILTINS) ? BUILTINS[i].id : nullptr;",
+         "    return (i >= 0 && i < n_slots()) ? slot(i).id : nullptr;"),
+        ("    return BUILTINS[s_builtin_sel >= 0 ? s_builtin_sel : default_builtin_index()].id;",
+         "    return slot(s_builtin_sel >= 0 && s_builtin_sel < n_slots() ? s_builtin_sel : default_builtin_index()).id;"),
+        ("    for (int i = 0; i < N_BUILTINS; ++i)\n        if (id && std::strcmp(id, BUILTINS[i].id) == 0) k = i;",
+         "    for (int i = 0; i < n_slots(); ++i)\n        if (id && std::strcmp(id, slot(i).id) == 0) k = i;"),
+    ]
+    for a, b in pairs:
+        assert t.count(a) == 1, "policy_run.cc changed near %r: update port_from_esp.py" % a[:50]
+        t = t.replace(a, b, 1)
+    t += """
+
+/* ── port_from_esp.py (UNO Q): the uploaded walk ("custom"), its weightless copy in RAM ───────────────────── */
+
+/* Back on a built-in when "custom" is the one loaded, so its buffer can go. */
+static esp_err_t custom_release(char *why, int why_len)
+{
+    if (s_builtin_sel != N_BUILTINS || !s_custom.start) return ESP_OK;
+    if (!s_net.h) {                       /* selected but not loaded: nothing points into the buffer */
+        s_builtin_sel = default_builtin_index();
+        return ESP_OK;
+    }
+    return mpx_policy_select(BUILTINS[default_builtin_index()].id, why, why_len);
+}
+
+/* buf (malloc'd, len bytes) becomes "custom"; it is ours from here, also on a refusal (freed then). Idle only.
+ * Not selected: POST /v1/policy {"action":"policy","name":"custom"} does that, with the usual self-test. */
+extern "C" esp_err_t mpx_policy_custom_set(uint8_t *buf, size_t len, char *why, int why_len)
+{
+    mpxp_header_t hd;
+    const char *err = nullptr;
+    if (!buf || len < sizeof(hd)) err = "too short for a policy file";
+    if (!err) {
+        std::memcpy(&hd, buf, sizeof(hd));
+        if (hd.magic != MPXP_MAGIC) err = "not a policy file";
+        else if (hd.version != MPXP_VERSION) err = "unsupported policy file version";
+        else if (!(hd.flags & MPXP_FLAG_REMOTE)) err = "not a weightless (remote) copy";
+        else if (hd.flags & MPXP_FLAG_GETUP) err = "a get-up, not a walk";
+        else if (hd.total_size != len) err = "its size does not match its header";
+    }
+    if (!err && mpx_policy_active()) err = "a run is on";
+    if (!err && custom_release(why, why_len) != ESP_OK) err = why[0] ? why : "could not leave the uploaded policy";
+    if (err) {
+        if (err != why) std::snprintf(why, why_len, "%s", err);
+        heap_caps_free(buf);
+        return ESP_ERR_INVALID_ARG;
+    }
+    uint8_t *old = s_custom_buf;
+    s_custom.start = buf;
+    s_custom.end = buf + len;
+    s_custom_buf = buf;
+    if (old) heap_caps_free(old);
+    ESP_LOGI(TAG, "uploaded policy '%.48s' here (%u bytes, its network on Linux)", hd.name, static_cast<unsigned>(len));
+    return ESP_OK;
+}
+
+/* "custom" gone (a built-in loaded first when it was the one loaded). */
+extern "C" esp_err_t mpx_policy_custom_clear(char *why, int why_len)
+{
+    if (!s_custom.start) return ESP_OK;
+    if (mpx_policy_active()) {
+        std::snprintf(why, why_len, "a run is on");
+        return ESP_ERR_INVALID_STATE;
+    }
+    const esp_err_t e = custom_release(why, why_len);
+    if (e != ESP_OK) return e;
+    s_custom.start = s_custom.end = nullptr;
+    heap_caps_free(s_custom_buf);
+    s_custom_buf = nullptr;
+    ESP_LOGI(TAG, "uploaded policy removed");
+    return ESP_OK;
+}
+
+/* the crc32 field of the copy held, 0 for none: Linux hands it over only when it differs */
+extern "C" uint32_t mpx_policy_custom_crc(void)
+{
+    if (!s_custom.start) return 0;
+    mpxp_header_t hd;
+    std::memcpy(&hd, s_custom.start, sizeof(hd));
+    return hd.crc32;
+}
+"""
+    return t
+
+
 def hook_short_reply(t):
     """http_policy.cc: during a run, "cmd" and "keepalive" answer with the run's live values only (~150 bytes:
     {"brief":true, state, phase, steps, late_steps, tilt_deg, getups, getups_ok}) instead of the whole status
@@ -532,6 +638,7 @@ def port_policy(esp):
     t = t.replace("std::sort(v, v + n);", "for (int i = 1; i < n; ++i) {        /* insertion sort (was std::sort) */\n"
                   "        const float x = v[i];\n        int j = i - 1;\n"
                   "        while (j >= 0 && v[j] > x) { v[j + 1] = v[j]; --j; }\n        v[j + 1] = x;\n    }")
+    t = hook_custom_policy(t)       # "custom": the uploaded walk, in RAM (python/claw/rl_upload.py)
     write("policy_run.cpp", note.format(src="main/rl/policy_run.cc") + with_math(plumb(t)))
 
     write_policy_files(rdir)

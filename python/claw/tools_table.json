@@ -1,0 +1,460 @@
+[
+ {
+  "name": "robot_discover_motion",
+  "group": "cap_robot",
+  "description": "Discover whether a requested motion, posture, or program exists as a built-in movement or installed skill, without moving the robot. Search before any named motion unless an intent-cache invoke already matches. This also checks the current intent cache and can return cached=true with the exact selected invoke. Act only when available is true, using the selected invoke object. Related or ambiguous matches require user confirmation. Never substitute gait configuration or a body pose.",
+  "brief": "Find motion in built-ins/skills before acting. Read-only. Act only if available=true; use selected invoke. Never imitate with config/pose.",
+  "schema": {
+   "type": "object",
+   "properties": {
+    "query": {
+     "type": "string",
+     "maxLength": 120,
+     "description": "Requested action or program, such as 'sit', 'moonwalk', 'backflip' or 'dance party'."
+    }
+   },
+   "required": [
+    "query"
+   ]
+  }
+ },
+ {
+  "name": "robot_move",
+  "group": "cap_robot",
+  "description": "Make the robot walk, turn, or perform a named movement. For a named motion, call robot_discover_motion first unless a matching intent-cache invoke was supplied; use the discovered invocation exactly. Directions are from the robot's perspective. For every turn, omit movement and use analog turn: 0.5 for a normal left turn, -0.5 for a normal right turn. This selects the smooth stanford gait; do not use named turnL/turnR. Positive strafe is left, negative is right. Continuous moves stop in the neutral stand after duration_ms (default 3000); set duration_ms to 0 only when the move should hold until another robot_move call. If a requested movement is unavailable, say so; never perform or suggest a different motion unless the user explicitly asks for alternatives.",
+  "brief": "Run a confirmed discovery invoke or analog drive. Turns: omit movement and use turn +/-0.5. If a movement is unavailable, tell the user; never substitute or suggest another motion unless explicitly asked.",
+  "schema": {
+   "type": "object",
+   "properties": {
+    "movement": {
+     "type": "string",
+     "description": "A confirmed built-in or skill movement name returned by robot_discover_motion. Do not use turnL/turnR; omit movement and use turn instead."
+    },
+    "forward": {
+     "type": "number",
+     "minimum": -1,
+     "maximum": 1
+    },
+    "strafe": {
+     "type": "number",
+     "minimum": -1,
+     "maximum": 1,
+     "description": "Robot's left is positive; robot's right is negative."
+    },
+    "turn": {
+     "type": "number",
+     "minimum": -1,
+     "maximum": 1,
+     "description": "Use this alone for all turns: robot's left positive, right negative; normal speed is +/-0.5. Omit movement. Opposite sign convention to robot_pose.yaw."
+    },
+    "duration_ms": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 10000,
+     "description": "Milliseconds before stopping in the neutral stand (default 3000). Use it for 'forward for 3 seconds'; 0 holds until the next move."
+    }
+   }
+  }
+ },
+ {
+  "name": "robot_pose",
+  "group": "cap_robot",
+  "description": "Hold a body attitude in degrees while the feet stay planted. Use it to make the robot look up, tilt its head, or lean. Directions are from the robot's perspective. Roll is limited to 25, pitch to 20 and yaw to 30 degrees. Positive yaw looks right; negative yaw looks left, opposite to robot_move.turn.",
+  "brief": null,
+  "schema": {
+   "type": "object",
+   "properties": {
+    "roll": {
+     "type": "number",
+     "minimum": -25,
+     "maximum": 25
+    },
+    "pitch": {
+     "type": "number",
+     "minimum": -20,
+     "maximum": 20,
+     "description": "Positive raises the nose."
+    },
+    "yaw": {
+     "type": "number",
+     "minimum": -30,
+     "maximum": 30,
+     "description": "Look robot's right with positive; left with negative. Opposite sign convention to robot_move.turn."
+    },
+    "speed_dps": {
+     "type": "number",
+     "minimum": 0,
+     "description": "Degrees per second. 0 snaps instantly."
+    }
+   }
+  }
+ },
+ {
+  "name": "robot_learn_intent",
+  "group": "cap_robot",
+  "description": "Save a custom action name ONLY when the user explicitly asks to create, remember, or alias an action. Map their phrase to robot_move, robot_pose, or mpx_run_skill and exact arguments already established in the conversation. Never invent an alias for an ordinary motion request; use robot_discover_motion for that. Saved mappings appear in matching tool descriptions and Files.",
+  "brief": "Save an explicit user-defined motion/pose/skill alias to the editable intent cache.",
+  "schema": {
+   "type": "object",
+   "properties": {
+    "phrase": {
+     "type": "string",
+     "description": "Short user phrase, such as sit down"
+    },
+    "tool": {
+     "type": "string",
+     "enum": [
+      "robot_move",
+      "robot_pose",
+      "mpx_run_skill"
+     ]
+    },
+    "args": {
+     "type": "object",
+     "description": "Exact arguments for the selected tool"
+    }
+   },
+   "required": [
+    "phrase",
+    "tool",
+    "args"
+   ]
+  }
+ },
+ {
+  "name": "robot_get_state",
+  "group": "cap_robot",
+  "description": "Read what the robot is doing: the current movement, gait settings, an IMU sample, the hottest servo, and every movement name that can be passed to robot_move. **Do not guess these values.**",
+  "brief": null,
+  "schema": {
+   "type": "object",
+   "properties": {}
+  }
+ },
+ {
+  "name": "robot_set_config",
+  "group": "cap_robot",
+  "description": "Tune numeric gait settings only when the user explicitly asks to change those settings. This never performs a named motion or posture: height 0 does not mean sit. For sit, lie, dance, or any other action, use robot_discover_motion. Every field is optional; omitted fields keep their current value. Read robot_get_state first.",
+  "brief": "Only explicit numeric gait tuning. Never perform/imitate sit, lie, dance or another motion; height 0 is not sit. Discover named motions first.",
+  "schema": {
+   "type": "object",
+   "properties": {
+    "period": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 200,
+     "description": "Gait period in ms per phase. Lower is faster."
+    },
+    "height": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 150,
+     "description": "Body height in mm."
+    },
+    "up_height": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 50,
+     "description": "Foot lift in mm."
+    },
+    "stride": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 50
+    },
+    "tilt": {
+     "type": "integer",
+     "minimum": -30,
+     "maximum": 30
+    },
+    "speed_mm_s": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 200
+    }
+   }
+  }
+ },
+ {
+  "name": "display_show_text",
+  "group": "cap_display",
+  "description": "Show a short TEXT message on the robot's screen, a few words, big.",
+  "brief": null,
+  "schema": {
+   "type": "object",
+   "properties": {
+    "text": {
+     "type": "string",
+     "maxLength": 120
+    }
+   },
+   "required": [
+    "text"
+   ]
+  }
+ },
+ {
+  "name": "display_show_emotion",
+  "group": "cap_display",
+  "description": "Show a face on the robot's screen: neutral, happy, excited, sad, sleepy, angry, surprised, love, confused, wink, dizzy, scared, pleading, determined, bliss, cool or curious. It holds until the next one; neutral hands the eyes back to the IMU. A reaction to what was said.",
+  "brief": "Show a face on the robot's screen (neutral, happy, excited, sad, sleepy, angry, surprised, love, confused, wink, dizzy, scared, pleading, determined, bliss, cool, curious). Holds until the next; neutral frees the eyes.",
+  "schema": {
+   "type": "object",
+   "properties": {
+    "emotion": {
+     "type": "string",
+     "enum": [
+      "neutral",
+      "happy",
+      "excited",
+      "sad",
+      "sleepy",
+      "angry",
+      "surprised",
+      "love",
+      "confused",
+      "wink",
+      "dizzy",
+      "scared",
+      "pleading",
+      "determined",
+      "bliss",
+      "cool",
+      "curious"
+     ]
+    }
+   },
+   "required": [
+    "emotion"
+   ]
+  }
+ },
+ {
+  "name": "display_clear",
+  "group": "cap_display",
+  "description": "Stop showing a message and go back to the robot's resting face.",
+  "brief": null,
+  "schema": {
+   "type": "object",
+   "properties": {}
+  }
+ },
+ {
+  "name": "display_draw",
+  "group": "cap_display",
+  "description": "Draw a picture on the robot's 320x240 screen (0,0 = top left) from shapes: rect, circle, oval, line, polyline, triangle, polygon (convex), arc, text. Use it for anything that is not one of the faces: an animal, an object, a symbol, a number. It replaces the face for 'seconds' (default 20, 0 = until display_clear). Read the mpx_display_draw skill first.",
+  "brief": "Draw a picture on the 320x240 screen ((0,0) top left) from shapes: rect, circle, oval, line, polyline, triangle, polygon, arc, text. For anything that is not a face. Read skill mpx_display_draw first.",
+  "schema": {
+   "type": "object",
+   "properties": {
+    "background": {
+     "type": "string",
+     "description": "colour name or #rrggbb, default black"
+    },
+    "seconds": {
+     "type": "number",
+     "minimum": 0,
+     "maximum": 600
+    },
+    "shapes": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "type": {
+        "type": "string",
+        "enum": [
+         "rect",
+         "circle",
+         "oval",
+         "line",
+         "polyline",
+         "triangle",
+         "polygon",
+         "arc",
+         "text"
+        ]
+       },
+       "color": {
+        "type": "string"
+       },
+       "border": {
+        "type": "string"
+       },
+       "fill": {
+        "type": "boolean"
+       },
+       "width": {
+        "type": "number"
+       },
+       "x": {
+        "type": "number"
+       },
+       "y": {
+        "type": "number"
+       },
+       "w": {
+        "type": "number"
+       },
+       "h": {
+        "type": "number"
+       },
+       "radius": {
+        "type": "number"
+       },
+       "r": {
+        "type": "number"
+       },
+       "rx": {
+        "type": "number"
+       },
+       "ry": {
+        "type": "number"
+       },
+       "start": {
+        "type": "number"
+       },
+       "end": {
+        "type": "number"
+       },
+       "points": {
+        "type": "array",
+        "items": {
+         "type": "array",
+         "items": {
+          "type": "number"
+         }
+        }
+       },
+       "text": {
+        "type": "string"
+       },
+       "size": {
+        "type": "string",
+        "enum": [
+         "small",
+         "medium",
+         "large"
+        ]
+       }
+      },
+      "required": [
+       "type"
+      ]
+     }
+    }
+   },
+   "required": [
+    "shapes"
+   ]
+  }
+ },
+ {
+  "name": "display_set_colors",
+  "group": "cap_display",
+  "description": "Change the colours of the robot's face: the screen background and/or the eyes. Use this when someone asks to make the screen or background a colour, or to change the eye colour. Colour names (black, white, red, green, blue, yellow, orange, purple, pink, cyan, grey) or hex like #00ff00. The default is yellow eyes on black.",
+  "brief": "Change the robot's face colours: screen background and/or eyes. Colour names (black, white, red, green, blue, yellow, orange, purple, pink, cyan, grey) or hex like #00ff00. Default: yellow eyes on black.",
+  "schema": {
+   "type": "object",
+   "properties": {
+    "background": {
+     "type": "string",
+     "description": "screen background colour"
+    },
+    "eyes": {
+     "type": "string",
+     "description": "eye colour"
+    }
+   }
+  }
+ },
+ {
+  "name": "display_set_brightness",
+  "group": "cap_display",
+  "description": "Set the screen backlight from 0 to 100 percent. 0 turns it off, which is the polite thing to do when someone says the robot should sleep.",
+  "brief": null,
+  "schema": {
+   "type": "object",
+   "properties": {
+    "percent": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 100
+    }
+   },
+   "required": [
+    "percent"
+   ]
+  }
+ },
+ {
+  "name": "mpx_list_skills",
+  "group": "cap_mpx_skill",
+  "description": "List installed WebAssembly skills concisely with exact ids, titles, keywords, and structured invocation. Match requests semantically, then use invoke exactly. Call mpx_skill_info to read a full description. Never invent a .wasm file or substitute when nothing matches.",
+  "brief": "List installed WASM skills with ids, titles, keywords and invoke objects. Use mpx_skill_info for full descriptions; never invent {action}.wasm or substitute another skill.",
+  "schema": {
+   "type": "object",
+   "properties": {}
+  }
+ },
+ {
+  "name": "mpx_skill_info",
+  "group": "cap_mpx_skill",
+  "description": "Read one installed WebAssembly skill's full description, keywords, metadata and exact invocation. Use an exact id or file from mpx_list_skills; do not guess a filename.",
+  "brief": null,
+  "schema": {
+   "type": "object",
+   "properties": {
+    "skill": {
+     "type": "string",
+     "description": "Exact installed id or file returned by mpx_list_skills"
+    }
+   },
+   "required": [
+    "skill"
+   ]
+  }
+ },
+ {
+  "name": "mpx_run_skill",
+  "group": "cap_mpx_skill",
+  "description": "Run an installed WebAssembly program by exact id or file returned by mpx_list_skills. When invoked by discovery, use its invoke object exactly; robot_move is correct only when invoke.tool specifies it. Starts asynchronously and returns status=running before completion; use mpx_skill_status if completion state is needed. Only one skill runs at a time. Never construct {action}.wasm. Unknown skills are refused without substitution.",
+  "brief": "Run an exact id/file from mpx_list_skills. Follow discovery's invoke exactly. Never invent {action}.wasm or substitute an unavailable skill.",
+  "schema": {
+   "type": "object",
+   "properties": {
+    "skill": {
+     "type": "string",
+     "description": "Exact installed id or file returned by mpx_list_skills"
+    },
+    "params": {
+     "type": "string",
+     "description": "Optional name=value;name=value string the skill can read."
+    }
+   },
+   "required": [
+    "skill"
+   ]
+  }
+ },
+ {
+  "name": "mpx_skill_status",
+  "group": "cap_mpx_skill",
+  "description": "Report whether the last or current WebAssembly skill is running, succeeded, stopped, or failed, with its result code. Use after mpx_run_skill only when completion state is needed; running is not failure.",
+  "brief": "Check current/last skill: running, succeeded, stopped, or failed. Running is not failure.",
+  "schema": {
+   "type": "object",
+   "properties": {}
+  }
+ },
+ {
+  "name": "mpx_stop_skill",
+  "group": "cap_mpx_skill",
+  "description": "Stop the running robot skill. Cooperative: the skill gets to clean up, so the robot settles rather than dropping.",
+  "brief": null,
+  "schema": {
+   "type": "object",
+   "properties": {}
+  }
+ }
+]

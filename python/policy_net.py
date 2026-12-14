@@ -110,6 +110,15 @@ class Policies:
         Bridge.provide("pol_fwd", self.fwd)
         Bridge.provide("pol_obs_put", self.obs_put)
 
+    def add(self, path):
+        """an uploaded policy (claw/rl_upload.py, the slot "custom"): its network, under its name's id"""
+        n = Net(path)
+        with self.lock:
+            self.nets[to_i32(fnv1a(n.name))] = n
+            self.nets[fnv1a(n.name)] = n
+        self.log("RL network added on Linux: %s" % n.name)
+        return n.name
+
     def obs_put(self, offset, data):
         data = bytes(data)
         with self.lock:

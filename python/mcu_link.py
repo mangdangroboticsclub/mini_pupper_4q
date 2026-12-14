@@ -88,6 +88,7 @@ class McuLink:
         self._tj_q = queue.Queue()
         self.on_gif_want = None        # display_api.Display sets these
         self.on_restart = None
+        self.on_ready = []             # fn() once the sketch has its settings (after every sketch start): claw
         self._net_last = None
         Bridge.provide("mp_log", self._on_log)
         Bridge.provide("mp_gif_want", self._on_gif_want)
@@ -253,6 +254,11 @@ class McuLink:
                 self.log("sketch fw %s: %d saved settings sent, %s" % (h.get("fw"), n,
                          "robot already standing (settings from the MCU flash)" if h.get("nvs") == 2
                          else "robot starting"))
+            for fn in list(self.on_ready):     # e.g. the uploaded RL policy handed over again (claw/rl_upload.py)
+                try:
+                    fn()
+                except Exception as e:
+                    self.log("after the sketch started: %s" % e)
             # watch for a sketch restart (it would wait for the settings again)
             while True:
                 time.sleep(3.0)
@@ -331,3 +337,10 @@ class McuLink:
 
     def imu_map(self, a, b, c):
         return bool(Bridge.call("mp_imu_map", int(a), int(b), int(c), timeout=3))
+
+    def hardware_uid(self):
+        text = str(Bridge.call("mp_hw_id", timeout=3)).strip()
+        raw = bytes.fromhex(text)
+        if len(raw) != 12:
+            raise ValueError("MCU returned no 96-bit hardware UID")
+        return raw
