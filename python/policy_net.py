@@ -7,13 +7,16 @@ and asks here at every policy step (policy_remote.cpp):
 
   pol_fwd(id, seq, flag, obs)  -> 12 float32 (the raw action)
       id    FNV-1a of the policy's name (the header's)
-      flag  0: obs is this step's observation (45 floats), pushed on the history
+      flag  0: obs is this step's observation (one frame), pushed on the history
             1: the same, a fresh start: every slot of the history is it
             2: the whole stacked input came first (pol_obs_put pieces)
   pol_obs_put(offset, bytes)   -> True
 
-The history (contract.py HistoryStacker, policy_core.c pol_hist_stack): each
-term's frames oldest to newest, the terms concatenated."""
+The history (contract.py HistoryStacker, policy_core.c pol_hist_stack_prog): each
+input block's frames oldest to newest, the blocks concatenated. The blocks are the
+file's: a version 2 file's SKL1 inputs (e.g. the gallop's 47 floats with its stride
+clock), a version 1 file's 45 (gyro, gravity, command, joint pos, joint vel,
+previous action)."""
 import glob
 import os
 import struct
@@ -25,9 +28,28 @@ import numpy as np
 from arduino.app_utils import Bridge
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-OBS = 45
 ACT = 12
-TERMS = (0, 3, 6, 9, 21, 33, 45)
+FIXTURE_TOL = 1e-3                                 # the file's own fixtures, reproduced to this (raw action units)
+V1_BLOCKS = (3, 3, 3, 12, 12, 12)                 # policy_core.c pol_program_v1
+SKL_MAGIC = 0x314C4B53                            # "SKL1", the last 340 bytes of a version 2 file
+IN_SIZE = {1: 3, 2: 3, 3: 3, 4: 3, 5: 2, 6: 12, 7: 12, 8: 12, 9: 1}   # POL_IN_*; 10 (ZERO): its parameter
+
+
+def input_blocks(data):
+    """the sizes of one observation's input blocks, in order"""
+    if struct.unpack_from("<I", data, 4)[0] < 2:
+        return V1_BLOCKS
+    s = len(data) - 340
+    if s < 640 or struct.unpack_from("<III", data, s) != (SKL_MAGIC, 1, 85):
+        raise ValueError("a version 2 file without its skill block")
+    n = struct.unpack_from("<I", data, s + 176)[0]
+    blocks = []
+    for i in range(n):
+        k, param = struct.unpack_from("<If", data, s + 180 + 8 * i)
+        blocks.append(int(round(param)) if k == 10 else IN_SIZE.get(k, 0))
+        if blocks[-1] <= 0:
+            raise ValueError("unknown input block %d" % k)
+    return tuple(blocks)
 
 _last_fwd = [0.0]
 
@@ -59,6 +81,11 @@ class Net:
         n_layers = struct.unpack_from("<I", data, 80)[0]
         dims = struct.unpack_from("<9I", data, 84)[:n_layers + 1]
         self.history = max(1, struct.unpack_from("<I", data, 132)[0])
+        self.blocks = input_blocks(data)
+        self.frame = sum(self.blocks)
+        if dims[0] != self.frame * self.history:
+            raise ValueError("%d inputs for %d x %d" % (dims[0], self.frame, self.history))
+        self.starts = [sum(self.blocks[:t]) for t in range(len(self.blocks) + 1)]
         self.layers = []
         off = 640
         for l in range(n_layers):
@@ -68,8 +95,19 @@ class Net:
             b = np.frombuffer(data, dtype="<f4", count=o, offset=off)
             off += 4 * o
             self.layers.append((W.astype(np.float32), b.astype(np.float32)))
-        self.frames = np.zeros((self.history, OBS), dtype=np.float32)
+        self.frames = np.zeros((self.history, self.frame), dtype=np.float32)
         self.dims = dims
+        # the file's fixtures: this network must reproduce them. The MCU's self-test answers them from the file
+        # (policy_remote.cpp), so this is where the network itself is checked
+        n_fix = struct.unpack_from("<I", data, 128)[0]
+        if n_fix:
+            obs = np.frombuffer(data, dtype="<f4", count=n_fix * dims[0], offset=off).reshape(n_fix, dims[0])
+            act = np.frombuffer(data, dtype="<f4", count=n_fix * ACT, offset=off + 4 * n_fix * dims[0])
+            act = act.reshape(n_fix, ACT)
+            worst = max(float(np.abs(self.forward(obs[k]) - act[k]).max()) for k in range(n_fix))
+            if not worst <= FIXTURE_TOL:
+                raise ValueError("its network misses its own fixtures (%.3g)" % worst)
+            self.fixture_err = worst
 
     def forward(self, x):
         x = x.astype(np.float32)
@@ -81,14 +119,15 @@ class Net:
         return x
 
     def stacked(self):
-        return np.concatenate([self.frames[:, TERMS[t]:TERMS[t + 1]].reshape(-1) for t in range(6)])
+        S = self.starts
+        return np.concatenate([self.frames[:, S[t]:S[t + 1]].reshape(-1) for t in range(len(self.blocks))])
 
     def unstack(self, x):
-        L = self.history
+        L, S = self.history, self.starts
         o = 0
-        for t in range(6):
-            n = TERMS[t + 1] - TERMS[t]
-            self.frames[:, TERMS[t]:TERMS[t + 1]] = x[o:o + n * L].reshape(L, n)
+        for t in range(len(self.blocks)):
+            n = S[t + 1] - S[t]
+            self.frames[:, S[t]:S[t + 1]] = x[o:o + n * L].reshape(L, n)
             o += n * L
 
 
@@ -149,7 +188,7 @@ class Policies:
                     net.unstack(x)
                 else:
                     f = np.frombuffer(bytes(obs), dtype="<f4")
-                    if f.size != OBS:
+                    if f.size != net.frame:
                         return b""
                     if flag == 1:
                         net.frames[:] = f

@@ -23,6 +23,13 @@ import time
 
 from arduino.app_utils import Bridge
 
+from mcu_queue import PollCache, PrioLock, SingleFlight, Timing, is_command
+
+# the status polls kept for a moment, and the list of moves kept until the sketch restarts (mcu_queue.PollCache)
+POLL_TTL = {"/v1/policy": 0.8, "/v1/robot/status": 0.5, "/v1/robot/battery": 2.0, "/v1/robot/moves": 30.0}
+POLL_KEEP = ("/v1/robot/moves",)
+
+
 FW_EXPECTED = 6
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -77,7 +84,11 @@ class McuLink:
         self.nvs = nvs
         self.log = log
         self.mcu_log = collections.deque(maxlen=400)
-        self.http_lock = threading.Lock()
+        self.http_lock = PrioLock()        # commands (POST) before waiting polls (GET): mcu_queue.py
+        self.http_flight = SingleFlight()  # a GET already on its way answers all its callers
+        self.http_timing = Timing()        # GET /unoq/timing
+        self.http_cache = PollCache(POLL_TTL, POLL_KEEP)
+        self._refreshing = set()
         self.hello = {}
         self.started = False
         self.tj = None
@@ -254,6 +265,7 @@ class McuLink:
                 self.log("sketch fw %s: %d saved settings sent, %s" % (h.get("fw"), n,
                          "robot already standing (settings from the MCU flash)" if h.get("nvs") == 2
                          else "robot starting"))
+            threading.Thread(target=self.warm, name="moves-warm", daemon=True).start()
             for fn in list(self.on_ready):     # e.g. the uploaded RL policy handed over again (claw/rl_upload.py)
                 try:
                     fn()
@@ -305,22 +317,99 @@ class McuLink:
 
     # ── HTTP to the sketch ────────────────────────────────────────────────
     def http(self, method, uri, body=""):
-        """-> (status, content_type, body_text)"""
-        with self.http_lock:
-            first = str(Bridge.call("mp_http", method, uri, body or "", timeout=15))
-            parts = first.split("|", 3)
-            if len(parts) != 4:
-                return 502, "text/plain", "bad reply from the sketch"
-            status, ctype, total, inline = int(parts[0]), parts[1], int(parts[2]), parts[3]
-            if len(inline) == total:
-                return status, ctype, inline
-            data = b""
-            while len(data) < total:
-                more = bytes(Bridge.call("mp_http_more", len(data), timeout=5))
-                if not more:
-                    break
-                data += more
-            return status, ctype, data.decode("utf-8", "replace")
+        """-> (status, content_type, body_text). The sketch takes one request at a time: a command (POST) goes before
+        the polls (GET) that are waiting, a GET that is already on its way is answered once for all who ask, and a
+        status poll asked again within a moment gets the same answer (mcu_queue.py)."""
+        key = "%s %s" % (method, uri.split("?", 1)[0])
+        if is_command(method, uri):
+            self.http_cache.commanded()
+            return self._http(method, uri, body, key)
+        cache = self.http_cache
+        if cache.wanted(uri):
+            hit = cache.get(uri)
+            if hit is not None and hit[1]:
+                self.http_timing.add(key, cached=True)
+                return hit[0]
+            if hit is not None:                 # a kept one (the moves): this answer now, a fresh one behind it
+                self._refresh(uri, key)
+                self.http_timing.add(key, cached=True)
+                return hit[0]
+        return self._get(uri, key)
+
+    def _get(self, uri, key):
+        cache = self.http_cache
+        gen = cache.gen
+        asked = []
+
+        def ask():
+            asked.append(1)
+            return self._http("GET", uri, "", key)
+        try:
+            out = self.http_flight.run("GET " + uri, ask)
+        except Exception:
+            hit = cache.get(uri) if cache.wanted(uri) else None
+            if hit is not None:                 # the sketch is too busy: the last answer rather than none
+                return hit[0]
+            raise
+        if not asked:
+            self.http_timing.add(key, shared=True)
+        if cache.wanted(uri) and out[0] == 200:
+            cache.put(uri, out, gen)
+        return out
+
+    def _refresh(self, uri, key):
+        if uri in self._refreshing:
+            return
+        self._refreshing.add(uri)
+
+        def run():
+            try:
+                self._get(uri, key)
+            except Exception:
+                pass
+            finally:
+                self._refreshing.discard(uri)
+        threading.Thread(target=run, name="poll-refresh", daemon=True).start()
+
+    def warm(self):
+        """after the sketch (re)started: its list of moves asked now, so the web app has it at once"""
+        self.http_cache.forget("/v1/robot/moves")
+        try:
+            self._get("/v1/robot/moves", "GET /v1/robot/moves")
+        except Exception as e:
+            self.log("could not read the list of moves yet: %s" % e)
+
+    def timing(self):
+        return self.http_timing.report()
+
+    def _http(self, method, uri, body, key):
+        t0 = time.monotonic()
+        self.http_lock.acquire(high=is_command(method, uri))
+        t1 = time.monotonic()
+        ok = False
+        try:
+            out = self._http_exchange(method, uri, body)
+            ok = True
+            return out
+        finally:
+            self.http_lock.release()
+            self.http_timing.add(key, (t1 - t0) * 1000.0, (time.monotonic() - t1) * 1000.0, failed=not ok)
+
+    def _http_exchange(self, method, uri, body):
+        first = str(Bridge.call("mp_http", method, uri, body or "", timeout=15))
+        parts = first.split("|", 3)
+        if len(parts) != 4:
+            return 502, "text/plain", "bad reply from the sketch"
+        status, ctype, total, inline = int(parts[0]), parts[1], int(parts[2]), parts[3]
+        if len(inline) == total:
+            return status, ctype, inline
+        data = b""
+        while len(data) < total:
+            more = bytes(Bridge.call("mp_http_more", len(data), timeout=5))
+            if not more:
+                break
+            data += more
+        return status, ctype, data.decode("utf-8", "replace")
 
     def spi(self, edge=-1, khz=0):
         return parse_hello(Bridge.call("mp_spi", int(edge), int(khz), timeout=3))

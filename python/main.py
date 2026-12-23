@@ -35,6 +35,9 @@ from policy_net import Policies                        # noqa: E402
 from identity import DEFAULT_CLOUD_URL, EnrollmentService, IdentityError, IdentityManager  # noqa: E402
 from claw.hub import ChatHub                            # noqa: E402  (cloud chat + the Local brain)
 import claw                                            # noqa: E402
+import backflip_test                                   # noqa: E402  (the Skills tab's Backflip test)
+import qwiic                                           # noqa: E402  (the Qwiic connector, the LED Matrix)
+import web_speed                                       # noqa: E402  (the app's files compressed + 304)
 import policy_net                                      # noqa: E402
 
 BASE = os.path.dirname(HERE)
@@ -74,6 +77,7 @@ nvs = NvsStore(BASE, log)
 link = McuLink(nvs, log)
 policies = Policies(log)       # the RL networks the sketch asks for (pol_fwd)
 ui = WebUI()
+web_speed.install(ui.app, camera.ASSETS)   # the web app's own files gzip-compressed and revalidated (ETag / 304)
 identity_manager = None
 enrollment = None
 cloud_chat = None
@@ -82,7 +86,10 @@ try:
     if not isinstance(cloud, dict):
         raise IdentityError("cloud settings must be an object")
     cloud_url = os.environ.get("MPX_CLOUD_URL", cloud.get("url", DEFAULT_CLOUD_URL))
-    enroll_enabled = os.environ.get("MPX_ENROLL", "").lower() in ("1", "true", "yes") or bool(cloud.get("enroll", False))
+    # Enrollment (the robot's key, sealed, to the cloud: what the Store needs to sell to and install on this robot)
+    # is on, as on the ESP. "cloud": {"enroll": false} in settings.json or MPX_ENROLL=0 turns it off.
+    enroll_env = os.environ.get("MPX_ENROLL", "").lower()
+    enroll_enabled = (enroll_env in ("1", "true", "yes")) if enroll_env else bool(cloud.get("enroll", True))
     identity_manager = IdentityManager(
         link,
         BASE,
@@ -112,6 +119,17 @@ def _voice(app):
     camera.PAGE_SCRIPTS.append("/v1/voice/ui.js")
     camera.PAGE_SCRIPTS.append("/v1/ui/home.js")     # the Camera & voice card (home_ui.js)
 
+def _backflip(app):
+    backflip_test.register(app, link, log)
+    camera.PAGE_SCRIPTS.append("/v1/ui/skills.js")    # its card on the Skills tab (skills_ui.js)
+
+
+def _qwiic(app):
+    q = qwiic.register(app, link, settings, log, busy=policy_net.running)
+    backflip_test.RESULT_LISTENERS.append(lambda landed: q.sound("happy" if landed else "sad"))
+    camera.PAGE_SCRIPTS.append("/v1/ui/qwiic.js")     # its card on the Settings tab (qwiic_ui.js)
+
+
 def _claw(app):
     try:
         ctx = claw.setup(app, settings, identity_manager, cloud_chat, log, BASE,
@@ -134,7 +152,9 @@ esp_api.register(ui.app, link, settings, log,
                         lambda app: camera.register(app, log),      # the camera window (camera.py)
                         lambda app: _face(app),                     # "Look at me" (face_track.py)
                         lambda app: _voice(app),                    # headset sounds + voice commands
-                        lambda app: _claw(app)],                    # skills, Lua, Local brain (claw/)
+                        lambda app: _claw(app),                     # skills, Lua, Local brain (claw/)
+                        lambda app: _backflip(app),                 # the Skills tab's Backflip test
+                        lambda app: _qwiic(app)],                   # the Qwiic connector (qwiic.py)
                  identity=identity_manager,
                  cloud_chat=cloud_chat)
 if enrollment is not None:

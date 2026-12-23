@@ -111,8 +111,10 @@ compiles unchanged.
 | Look at me | `face_track.py`, `face/` (YuNet, MIT) | the head follows the face it sees |
 | On-demand packages | `pylibs.py` | installs vosk / onnxruntime into `.pylibs/` when first needed |
 | Voice and sounds | `voice.py`, `voice_ui.js` | headset sounds, voice commands (Vosk), Hold to talk |
+| Board setup | `tools/setup_board.sh`, `tools/mpx_start.sh`, `tools/mpx_wifi.py` | a new board in one command, `--check`; start at power-on; Wi-Fi |
 | Home card | `home_ui.js` | the Camera & voice card on the web app's home screen |
 | Headset | `tools/setup_bt_audio.sh`, `tools/mpx_bt_reconnect.sh`, `tools/mpx-bt.service` | Bluetooth audio setup, pairing, reconnect |
+| Qwiic | `qwiic.py`, `qwiic_ui.js` (MCU: `qwiic.cpp`) | the Qwiic connector: Modulino LED Matrix, Buzzer, Distance (`mpx_wall_vx`: the walks' forward speed before a wall), the Settings card |
 | Cloud identity | `identity.py`, `certs/` | the robot's ID from the MCU's hardware UID, enrollment, `/v1/gateway/config` |
 | Cloud chat | `cloud_chat.py`, `claw/hub.py` | the Pupper chat: the cloud gateway (encrypted websocket) or the Local brain |
 | Marketplace | `marketplace.py` | the Store's proxy (browse, buy, download) |
@@ -137,6 +139,7 @@ Arduino Router Bridge: MsgPack RPC over the internal UART `/dev/ttyHS1`, set to
 | `mp_gif_want` / `mp_gif_begin`, `mp_gif_put`, `mp_gif_end` | MCU &rarr; Linux / Linux &rarr; MCU | request / deliver a GIF into RAM |
 | `pol_obs_put`, `pol_fwd` | MCU &rarr; Linux | RL step: observation in, 12 actions out |
 | `mp_spi`, `mp_imu`, `mp_imu_map` | Linux &rarr; MCU | diagnostics: servo bus, IMU, IMU mount map |
+| `mp_qw_put`, `mp_qw_show`, `mp_qw_tune`, `mp_qw_guard`, `mp_qw_state` | Linux &rarr; MCU | the Qwiic connector: matrix pictures, buzzer notes, "Stop before walls", what is plugged in and the distance |
 | `mp_log` | MCU &rarr; Linux | robot log lines (`/unoq/log`) |
 | `mp_hw_id` | Linux &rarr; MCU | the MCU's hardware UID (the robot's cloud identity) |
 | `mp_sk` | Linux &rarr; MCU | a skill's robot calls, batched (binary, at most 168 B a request) |

@@ -23,6 +23,7 @@ calls the same routes it calls on the ESP. Here they are answered as follows:
                               have it" and hides (AI, display, voice, skills, RL...)
 """
 import asyncio
+import concurrent.futures
 import json
 import os
 import socket
@@ -33,6 +34,7 @@ from fastapi.responses import JSONResponse, Response
 
 from cloud_chat import CloudChatError
 from marketplace import MarketplaceProxy
+from mcu_queue import is_command
 
 
 def _json(obj, status=200):
@@ -121,6 +123,13 @@ POLICY_FILTERS = []     # fn(body) -> body: POST /v1/policy bodies before the sk
 POLICY_SELECTED = []    # fn(name) after the sketch took {"action":"policy","name":...} (claw)
 
 
+# the threads that wait for the sketch (mcu_link.McuLink.http): one lane for commands, one for polls. With one
+# shared pool (asyncio's default: a few threads) polls waiting for a busy sketch could fill it, and a joystick move
+# or a trick would wait for a free thread before it could even ask for its turn.
+CMD_LANE = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="cmd")
+POLL_LANE = concurrent.futures.ThreadPoolExecutor(max_workers=12, thread_name_prefix="poll")
+
+
 def register(app, link, settings, log, extra=(), identity=None, cloud_chat=None):
     """add the routes to the WebUI's FastAPI app, in front of its static files"""
     stats = SysStats()
@@ -131,8 +140,11 @@ def register(app, link, settings, log, extra=(), identity=None, cloud_chat=None)
         if body is None:
             body = (await request.body()).decode("utf-8", "replace")
         uri = "/v1/" + path + (("?" + request.url.query) if request.url.query else "")
+        # commands and polls wait in separate lanes: polls stuck behind a busy sketch never hold a command back
+        lane = CMD_LANE if is_command(request.method, uri) else POLL_LANE
         try:
-            status, ctype, text = await asyncio.to_thread(link.http, request.method, uri, body)
+            status, ctype, text = await asyncio.get_running_loop().run_in_executor(
+                lane, link.http, request.method, uri, body)
         except Exception as e:
             return _json({"ok": False, "error": "sketch not answering: %s" % e}, 503)
         return Response(content=text, status_code=status, media_type=ctype or "application/json",
@@ -423,6 +435,11 @@ def register(app, link, settings, log, extra=(), identity=None, cloud_chat=None)
             pass
 
     # ── this port's own diagnostics (not ESP routes) ────────────────────
+    @app.get("/unoq/timing")
+    async def unoq_timing():
+        """how long the web app's requests waited for the sketch and took (mcu_queue.py), since the app started"""
+        return _json(link.timing() if hasattr(link, "timing") else {"requests": []})
+
     @app.get("/unoq/hello")
     async def unoq_hello():
         try:

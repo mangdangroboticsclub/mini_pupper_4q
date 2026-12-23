@@ -127,6 +127,30 @@ class MarketplaceTest(unittest.TestCase):
         status, _, body = self.proxy.request("GET", "skills")
         self.assertEqual((status, body), (502, b"gateway unreachable"))
 
+    def test_robot_routes_say_when_the_robot_is_not_enrolled(self):
+        manager = Manager()
+        manager.enrollment_state = "disabled"
+        manager.error = ""
+        manager.is_activated = lambda: False
+        def refuse(request, timeout):
+            raise urllib.error.HTTPError(request.full_url, 404, "no", {}, io.BytesIO(b'{"error":"robot not found"}'))
+        proxy = MarketplaceProxy(manager, opener=refuse)
+        status, ctype, body = proxy.request("POST", "robot/checkout", body=b"{}")
+        j = json.loads(body)
+        self.assertEqual((status, ctype), (502, "application/json"))
+        self.assertIn("not registered with the MangDang cloud", j["error"])
+        self.assertIn('"enroll": true', j["error"])
+        self.assertIn("robot not found", j["gateway"])
+        status, _, body = proxy.request("GET", "skills")                 # the catalog: the gateway's own error
+        self.assertEqual((status, body), (502, b'{"error":"robot not found"}'))
+        manager.is_activated = lambda: True                               # enrolled: the gateway's own error
+        status, _, body = proxy.request("POST", "robot/checkout", body=b"{}")
+        self.assertEqual((status, body), (502, b'{"error":"robot not found"}'))
+        manager.is_activated = lambda: False
+        manager.enrollment_state = "identity_conflict"
+        status, _, body = proxy.request("POST", "robot/deploy", body=b"{}")
+        self.assertIn("identity conflict", json.loads(body)["error"])
+
     def test_deploy_uses_extended_timeout(self):
         self.proxy.request("POST", "robot/deploy", body=b"{}")
         self.assertEqual(self.calls[-1][1], 180)

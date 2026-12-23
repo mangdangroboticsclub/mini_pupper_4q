@@ -45,6 +45,7 @@
 #include "display_hw.h"
 #include "gif_store.h"
 #include "net_status.h"
+#include "qwiic.h"
 
 #define MPX_FW_VERSION 6       /* 6 = settings copy in the MCU flash, stands before Linux; 5 = firmware-dev port */
 
@@ -289,6 +290,19 @@ String mp_imu()
 
 bool mp_imu_map(int a, int b, int c) { return mpx_imu_map_set(a, b, c); }
 
+/* the Qwiic connector: the LED Matrix, Buzzer and Distance on it (qwiic.cpp; python/qwiic.py makes the pictures). These only leave a
+ * request or read the state: the bus itself has a task of its own */
+bool mp_qw_put(int offset, Bin cols) { return mpx_qwiic_put(offset, cols.data(), cols.size()); }
+bool mp_qw_show(int cols, int step, int ms, bool loop, bool flip) { return mpx_qwiic_show(cols, step, ms, loop, flip); }
+String mp_qw_state(bool scan)
+{
+    char b[212];
+    mpx_qwiic_state(scan, b, sizeof b);
+    return String(b);
+}
+bool mp_qw_tune(Bin notes) { return mpx_qwiic_tune(notes.data(), notes.size()); }
+bool mp_qw_guard(bool on, int stop_mm, bool sounds) { return mpx_qwiic_guard(on, stop_mm, sounds); }
+
 /* servo-bus tuning (edge 0..3 or -1, kHz or 0) */
 String mp_spi(int edge, int khz)
 {
@@ -405,6 +419,9 @@ void setup()
     Bridge.provide("mp_hello", mp_hello);
     Bridge.provide("mp_imu", mp_imu);
     Bridge.provide("mp_imu_map", mp_imu_map);
+    /* mp_http runs on the Bridge's thread: nothing it does may call Linux (Arduino_RouterBridge: "Do not use
+     * Bridge.call() inside provide() functions"). The one place that did, a policy's self-test, is answered from
+     * the file's own fixtures (policy_remote.cpp). */
     Bridge.provide("mp_http", mp_http);
     Bridge.provide("mp_http_more", mp_http_more);
     Bridge.provide("mp_nvs", mp_nvs);
@@ -424,6 +441,11 @@ void setup()
     Bridge.provide("mp_pol_end", mp_pol_end);
     Bridge.provide("mp_pol_clear", mp_pol_clear);
     Bridge.provide("mp_pol_crc", mp_pol_crc);
+    Bridge.provide("mp_qw_put", mp_qw_put);
+    Bridge.provide("mp_qw_show", mp_qw_show);
+    Bridge.provide("mp_qw_state", mp_qw_state);
+    Bridge.provide("mp_qw_tune", mp_qw_tune);
+    Bridge.provide("mp_qw_guard", mp_qw_guard);
 }
 
 void loop()

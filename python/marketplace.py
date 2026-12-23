@@ -1,4 +1,5 @@
 """Fixed-host marketplace gateway proxy compatible with the ESP32 routes."""
+import json
 import threading
 import time
 import urllib.error
@@ -28,6 +29,36 @@ class MarketplaceProxy:
         if identity is None:
             raise MarketplaceError("no usable robot identity")
         return identity.robot_id
+
+    def _not_enrolled(self, rest):
+        """why the cloud refuses this robot's own routes (robot/...: checkout, deploy, its skills), when the robot
+        has not enrolled its key with that cloud; None when it has, or the route is not the robot's"""
+        if not rest.startswith("robot/"):
+            return None
+        activated = getattr(self.identity, "is_activated", None)
+        if activated is None:
+            return None
+        try:
+            if activated():
+                return None
+        except Exception:
+            return None
+        state = getattr(self.identity, "enrollment_state", "") or "unknown"
+        if state == "disabled":
+            why = 'enrollment is turned off in settings.json ("cloud": {"enroll": true} turns it on)'
+        elif state == "identity_conflict":
+            why = "the cloud already has a different key for this robot ID (identity conflict)"
+        else:
+            why = "its enrollment has not succeeded yet (%s)" % (getattr(self.identity, "error", "") or state)
+        return "This robot is not registered with the MangDang cloud yet: " + why
+
+    def _refused(self, rest, content_type, body):
+        """the gateway's error, with the reason when it is that the robot is not enrolled"""
+        hint = self._not_enrolled(rest)
+        if hint is None:
+            return 502, content_type, body
+        detail = body.decode("utf-8", "replace")[:300] if isinstance(body, bytes) else str(body)[:300]
+        return 502, "application/json", json.dumps({"error": hint, "gateway": detail}).encode("utf-8")
 
     def _target(self, rest, query, method):
         if not rest or "\\" in rest or any(ord(c) < 32 for c in rest + query):
@@ -111,11 +142,11 @@ class MarketplaceProxy:
                         return 502, "text/plain", b"gateway response too large"
             except urllib.error.HTTPError as exc:
                 error_body = exc.read(4096)
-                return 502, "application/json", error_body or b'{"error":"gateway refused request"}'
+                return self._refused(rest, "application/json", error_body or b'{"error":"gateway refused request"}')
             except (OSError, TimeoutError, urllib.error.URLError):
                 return 502, "text/plain", b"gateway unreachable"
             if not 200 <= status < 300:
-                return 502, content_type, response_body
+                return self._refused(rest, content_type, response_body)
             if cacheable and response_body and "json" in content_type.lower():
                 self._cache_put(target, response_body, content_type)
             return status, content_type, response_body

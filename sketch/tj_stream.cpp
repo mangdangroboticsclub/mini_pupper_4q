@@ -1,7 +1,11 @@
 /* tj_stream.cpp -- see tj_stream.h. A ring of RING_ROWS rows; Linux pushes rows
  * in order (start = the next row it was asked for), the player reads them by
- * frame number. A table that fits the ring is fetched whole before it starts,
- * so the 5 ms jumps never wait on the Bridge mid-air. */
+ * frame number. A short table (the 5 ms jumps, <= WHOLE_MAX rows) is fetched
+ * whole before it starts, so a jump never waits on the Bridge mid-air. A long
+ * one (the Character moves: 10 ms rows, 8-46 s) starts once START_ROWS are in
+ * (2 s of the move) and the ring keeps filling while it plays: Linux sends
+ * rows about ten times faster than they are used, so the button answers in a
+ * fraction of a second instead of after the whole ring. */
 #include "tj_stream.h"
 #include "shim_esp.h"
 #include <stdlib.h>
@@ -21,6 +25,10 @@ bool ring_alloc()
     }
     return false;
 }
+constexpr int WHOLE_MAX = 520;            /* spin90 519, spin90_max 504 rows (5 ms) */
+constexpr int START_ROWS = 200;           /* a long table starts with 2 s of rows in */
+constexpr int ROW_WAIT_SHORT_MS = 150;    /* a jump: a late row ends it (mid-air, better the stand) */
+constexpr int ROW_WAIT_LONG_MS = 400;     /* a Character move: holds the pose a moment instead */
 volatile int s_table = -1;                /* -1 = closed */
 volatile int s_frames = 0;
 volatile int s_have = 0;                  /* rows 0..s_have-1 received */
@@ -43,10 +51,14 @@ bool tj_stream_open(int table, int frames)
     s_have_last = false;
     s_table = table;
     mpx_critical_exit();
-    const int want = frames < RING_ROWS - 1 ? frames : RING_ROWS - 1;   /* the ring keeps one slot free */
+    int want = frames <= WHOLE_MAX ? frames : START_ROWS;
+    if (want > RING_ROWS - 1) want = RING_ROWS - 1;                     /* the ring keeps one slot free */
+    const int64_t t0 = esp_timer_get_time();
     for (int t = 0; t < 3000; ++t) {          /* up to 3 s for the prefetch */
         if (s_have >= want && s_have_last) {
             memcpy(s_first, s_ring[0], sizeof s_first);
+            ESP_LOGI("tj", "table %d: %d rows in %lu ms, starting", table, (int)s_have,
+                     (unsigned long)((esp_timer_get_time() - t0) / 1000));
             return true;
         }
         vTaskDelay(1);
@@ -59,7 +71,8 @@ bool tj_stream_open(int table, int frames)
 const int16_t *tj_stream_row(int f)
 {
     if (s_table < 0 || f < 0 || f >= s_frames) return nullptr;
-    for (int t = 0; t < 150 && f >= s_have; ++t) vTaskDelay(1);
+    const int wait_ms = s_frames <= WHOLE_MAX ? ROW_WAIT_SHORT_MS : ROW_WAIT_LONG_MS;
+    for (int t = 0; t < wait_ms && f >= s_have; ++t) vTaskDelay(1);
     if (f >= s_have || f < s_have - RING_ROWS) return nullptr;
     if (f > s_read) s_read = f;               /* rows before f may be overwritten */
     return s_ring[f % RING_ROWS];

@@ -17,7 +17,9 @@ is dropped, which gives the same bytes as `mpx rl export --format 1`, and the fi
 (its runner follows the header flags and the DEC1 block; SKL1's command and controls are what the app shows). What
 the block said that format 1 cannot carry (forward only, a run limit) is kept in /rl/custom.json and applied to
 POST /v1/policy run / cmd while "custom" drives (policy_filter).
-Not (yet): an uploaded get-up; one-shot skills or other inputs (format 2 only); SKU2 policies.
+A format 2 walk with other inputs (the stride clock of a gallop, the heading error, zeros) stays format 2: the runner
+reads its input blocks (port_from_esp.py hook_format2_runner, python/policy_net.py).
+Not (yet): an uploaded get-up; one-shot skills; SKU2 policies.
 """
 import json
 import struct
@@ -41,6 +43,8 @@ SKL_MAGIC = 0x314C4B53
 SKL_WORDS = 85
 SKL_BYTES = 4 * SKL_WORDS
 V1_WALK_INPUTS = (1, 2, 3, 6, 7, 8)      # policy_core.c pol_program_v1 for a walk
+WALK_INPUTS = {1, 2, 3, 5, 6, 7, 8, 9, 10}   # a walk's blocks (no phase: a one-shot's or a get-up's)
+IN_SIZE = {1: 3, 2: 3, 3: 3, 4: 3, 5: 2, 6: 12, 7: 12, 8: 12, 9: 1}
 IN_NAMES = {1: "gyro", 2: "gravity", 3: "command", 4: "phase", 5: "clock", 6: "joint pos", 7: "joint vel",
             8: "previous action", 9: "heading error", 10: "zeros"}
 THIS_ROBOT = "sku1"
@@ -75,7 +79,8 @@ def _reseal(out):
 
 
 def to_format1(data):
-    """a format 2 file -> (the format 1 bytes, the skill's meta), or raises ValueError((422, reason))"""
+    """a format 2 walk -> (bytes, the skill's meta) or raises ValueError((422, reason)): with the format 1 inputs, the
+    format 1 file (meta["format"] 1); with others (the stride clock ...), the file as it is (meta["format"] 2)"""
     n_layers = struct.unpack_from("<I", data, 80)[0]
     dims = struct.unpack_from("<9I", data, 84)[:n_layers + 1]
     flags, n_fix = struct.unpack_from("<II", data, 124)
@@ -109,16 +114,24 @@ def to_format1(data):
                                % what))
     if mode != 0:
         raise ValueError((422, "%s: unknown skill mode %d" % (what, mode)))
+    meta = {"title": title, "forward_only": controls == 1, "start_stop": controls == 2,
+            "max_s": float(max_s) if max_s > 0 else 0.0}
+    bad = [i for i, _ in ins if i not in WALK_INPUTS]
+    if bad:
+        raise ValueError((422, "%s reads %s: not a walk's input (the UNO Q runs uploaded walks only)"
+                          % (what, ", ".join(IN_NAMES.get(i, "?%d" % i) for i in bad))))
     if tuple(i for i, _ in ins) != V1_WALK_INPUTS or any(p for _, p in ins):
-        raise ValueError((422, "%s reads %s: the UNO Q feeds a walk gyro, gravity, command, joint pos, joint vel and "
-                               "previous action only (other inputs are format 2 only, not here yet)"
-                          % (what, ", ".join(IN_NAMES.get(i, "?%d" % i) for i, _ in ins))))
+        # other walk inputs (the stride clock, the heading error, zeros): the runner reads them from the skill
+        # block (port_from_esp.py hook_format2_runner): the file stays format 2
+        meta["format"] = 2
+        meta["inputs"] = ", ".join(IN_NAMES.get(i, "?%d" % i) for i, _ in ins)
+        meta["frame"] = sum(int(round(p)) if i == 10 else IN_SIZE[i] for i, p in ins)
+        return bytes(data), meta
+    meta["format"] = 1
     out = bytearray(data[:off])
     struct.pack_into("<I", out, 4, 1)
     struct.pack_into("<I", out, 8, len(out))
     _reseal(out)
-    meta = {"title": title, "forward_only": controls == 1, "start_stop": controls == 2,
-            "max_s": float(max_s) if max_s > 0 else 0.0}
     return bytes(out), meta
 
 
@@ -136,9 +149,10 @@ def check(data, builtin_names=(), meta=None):
     skill = None
     if version == 2:
         data, skill = to_format1(data)
-        version = 1
-    if version != 1:
+        version = struct.unpack_from("<I", data, 4)[0]
+    if version not in (1, 2):
         raise ValueError((422, "unsupported policy file version %d" % version))
+    frame = skill["frame"] if version == 2 else OBS
     flags, = struct.unpack_from("<I", data, 124)
     if flags & FLAG_GETUP:
         raise ValueError((422, "a get-up policy: uploading a get-up is not on the UNO Q yet (the built-in one stays)"))
@@ -147,9 +161,9 @@ def check(data, builtin_names=(), meta=None):
     n_layers = struct.unpack_from("<I", data, 80)[0]
     dims = struct.unpack_from("<9I", data, 84)[:n_layers + 1]
     history = max(1, struct.unpack_from("<I", data, 132)[0])
-    if not 1 <= n_layers <= 8 or dims[-1] != 12 or dims[0] != OBS * history:
+    if not 1 <= n_layers <= 8 or dims[-1] != 12 or dims[0] != frame * history:
         raise ValueError((422, "not a walk this runner can feed: %s inputs for a %d-step history of %d" %
-                          (dims[0], history, OBS)))
+                          (dims[0], history, frame)))
     floats = sum(dims[l] * dims[l + 1] + dims[l + 1] for l in range(n_layers))
     if HEADER + 4 * floats > len(data):
         raise ValueError((400, "the policy file is cut short (its layers)"))
@@ -158,11 +172,16 @@ def check(data, builtin_names=(), meta=None):
     if skill is not None:
         bits = [b for b, on in (("forward only", skill["forward_only"]), ("Start/Stop only", skill["start_stop"]),
                                 ("runs at most %g s" % skill["max_s"], skill["max_s"] > 0)) if on]
-        notes.append("format 2 -> 1%s: its skill block dropped (the same file as --format 1)%s"
-                     % (" (%s)" % skill["title"] if skill["title"] else "",
-                        "; kept here: " + ", ".join(bits) if bits else ""))
+        if skill["format"] == 1:
+            notes.append("format 2 -> 1%s: its skill block dropped (the same file as --format 1)%s"
+                         % (" (%s)" % skill["title"] if skill["title"] else "",
+                            "; kept here: " + ", ".join(bits) if bits else ""))
+        else:
+            notes.append("format 2%s, run as it is (inputs: %s)%s"
+                         % (" (%s)" % skill["title"] if skill["title"] else "", skill["inputs"],
+                            "; kept here: " + ", ".join(bits) if bits else ""))
         if meta is not None:
-            meta.update(skill)
+            meta.update({k: skill[k] for k in ("title", "forward_only", "start_stop", "max_s")})
     robot = _cstr(out[64:80])
     if robot.lower() in RELABEL:
         out[64:80] = THIS_ROBOT.encode().ljust(16, b"\0")

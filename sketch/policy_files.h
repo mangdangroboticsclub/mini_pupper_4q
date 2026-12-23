@@ -15,6 +15,22 @@ extern const uint8_t mpx_pol_sku1v2_recovery[12148];
 #define sku1v2_recovery_mpxp_start (mpx_pol_sku1v2_recovery)
 #define sku1v2_recovery_mpxp_end (mpx_pol_sku1v2_recovery + 12148)
 #define MPX_POLICY_HAVE_SKU1V2_RECOVERY 1
+extern const uint8_t mpx_pol_sprint[12148];
+#define sprint_mpxp_start (mpx_pol_sprint)
+#define sprint_mpxp_end (mpx_pol_sprint + 12148)
+#define MPX_POLICY_HAVE_SPRINT 1
+extern const uint8_t mpx_pol_gallop_k3da[12968];
+#define gallop_k3da_mpxp_start (mpx_pol_gallop_k3da)
+#define gallop_k3da_mpxp_end (mpx_pol_gallop_k3da + 12968)
+#define MPX_POLICY_HAVE_GALLOP_K3DA 1
+extern const uint8_t mpx_pol_gallop_fdb[12968];
+#define gallop_fdb_mpxp_start (mpx_pol_gallop_fdb)
+#define gallop_fdb_mpxp_end (mpx_pol_gallop_fdb + 12968)
+#define MPX_POLICY_HAVE_GALLOP_FDB 1
+extern const uint8_t mpx_pol_frog_hop[12148];
+#define frog_hop_mpxp_start (mpx_pol_frog_hop)
+#define frog_hop_mpxp_end (mpx_pol_frog_hop + 12148)
+#define MPX_POLICY_HAVE_FROG_HOP 1
 #ifdef __cplusplus
 }
 #endif

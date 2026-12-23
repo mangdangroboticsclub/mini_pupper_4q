@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """port_from_esp.py -- bring the ESP firmware's movement code into the UNO Q sketch.
 
-    python tools/port_from_esp.py <path to mpv2onlyRL>
+    python tools/port_from_esp.py <path to mpv2onlyRL> [<path to firmware-dev>]
+
+The RL core (main/rl/policy_core.c/.h) comes from firmware-dev (default: the firmware-dev folder next to
+mpv2onlyRL): it reads format 2 files (the skill contract: input blocks, the stride clock), a superset of
+mpv2onlyRL's; the runner around it stays mpv2onlyRL's (hook_format2_runner).
 
 The UNO Q runs the SAME movement code as the ESP32-S3 (main/robot/robot.cc and
 friends) and the SAME Servo Studio / robot HTTP handlers (main/network/
@@ -114,12 +118,122 @@ def hook_4q_robot(t):
     return t.replace(old.group(0), 'constexpr const char *BACKFLIP_DEFAULT = "backflip2";   /* port_from_esp.py: the 4Q\'s one backflip (moves_4q_inc.h) */', 1)
 
 
+def hook_wall_robot(t):
+    """robot.cc: "Stop before walls" (sketch/qwiic.cpp mpx_wall_vx, hand-written; the Qwiic Distance sensor): the
+    walks' forward speed goes through it at every step. The tricks do not ask."""
+    t = t.replace('#include "robot.h"\n', '#include "robot.h"\n#include "qwiic.h"      /* port_from_esp.py: mpx_wall_vx() */\n', 1)
+    for old, new in (
+        # the walk: joystick, Walk button, the Pi, voice, skills
+        ("                // The command in REP-103 units, for odometry on the Pi.\n",
+         "                vx = mpx_wall_vx(vx);              // port_from_esp.py: a wall ahead: step in place\n"),
+        # the diagonals
+        ("                stanford_gait_step(vx, vy, 0.0f, h, SG_NATIVE_CLEARANCE_MM, feet);\n", None),
+        # the old "advance" trot (the arrow up): its strides have no speed to take away, so it ends
+        ("        if (cmd == GaitCmd::Advance) {\n",
+         "        if (cmd == GaitCmd::Advance && mpx_wall_vx(100.0f) <= 0.0f) {   // port_from_esp.py: a wall ahead\n"
+         "            s_gait_cmd = GaitCmd::None;\n            continue;\n        }\n"),
+    ):
+        assert t.count(old) == 1, "robot.cc: the walks changed: update port_from_esp.py (hook_wall_robot)"
+        t = t.replace(old, new + old if new else old.replace("(vx, vy", "(mpx_wall_vx(vx), vy"), 1)
+    return t
+
+
+def hook_wall_policy(t):
+    """policy_run.cc: the same for the RL walks' commanded forward speed (m/s there)"""
+    inc = '#include "policy_core.h"\n' if '#include "policy_core.h"\n' in t else '#include "rl/policy_core.h"\n'
+    old = "    double cmd[3] = { cmdf[0], cmdf[1], cmdf[2] };\n"
+    assert t.count(old) == 1 and t.count(inc) == 1, "policy_run.cc: policy_step changed: update port_from_esp.py (hook_wall_policy)"
+    t = t.replace(inc, inc + '#include "qwiic.h"          /* port_from_esp.py: mpx_wall_vx() */\n', 1)
+    return t.replace(old, old + "    if (cmd[0] > 0.0 && mpx_wall_vx(cmdf[0] * 1000.0f) <= 0.0f) cmd[0] = 0.0;   // port_from_esp.py: a wall ahead\n", 1)
+
+
 def hook_4q_presets(t):
     """moves_mpe.inc: the 4Q's own frame presets (sketch/moves_4q_inc.h, hand-written) after the ESP's"""
     assert t.count("\nstruct BfPreset {\n") == 1 and t.count("};\nconstexpr int BF_NPRESETS") == 1, \
         "moves_mpe.inc: BF_PRESETS changed: update port_from_esp.py"
     t = t.replace("\nstruct BfPreset {\n", '\n#include "moves_4q_inc.h"   /* port_from_esp.py: the 4Q\'s own presets */\n\nstruct BfPreset {\n', 1)
     return t.replace("};\nconstexpr int BF_NPRESETS", "    MOVES_4Q_BF_PRESETS   // port_from_esp.py: moves_4q_inc.h\n};\nconstexpr int BF_NPRESETS", 1)
+
+
+def hook_format2_runner(t):
+    """policy_run.cc (mpv2onlyRL's runner) with firmware-dev's policy_core: a version 2 walk (net->skill) builds its
+    observation from its input blocks (pol_observe_prog, pol_hist_stack_prog), with the stride clock's time
+    t = run_step x ctrl_dt, run_step counted as firmware-dev's policy_run.cc does (0 where the driving network
+    begins: with the history's reset; +1 every policy step). A version 1 file keeps mpv2onlyRL's lines bit for bit.
+    Only walks: the custom slot refuses a format 2 one-shot or get-up (hook_custom_policy), and the built-ins are
+    walks."""
+    old = "    uint32_t  cl_step;"
+    assert t.count(old) == 1, "policy_run.cc: cl_step changed: update port_from_esp.py"
+    a = t.index(old)
+    b = t.index("\n", a) + 1
+    t = t[:b] + ("    uint32_t  run_step;               // port_from_esp.py (UNO Q): policy steps since the driving "
+                 "network began (CLOCK)\n") + t[b:]
+    resets = re.findall(r"\n    pol_hist_reset\(&R\.hist, pol_history\(\w+\.h\)\);\n", t)
+    assert len(resets) == 3, "policy_run.cc: the history resets changed: update port_from_esp.py"
+    for r in set(resets):
+        t = t.replace(r, r + "    R.run_step = 0;                  // port_from_esp.py (UNO Q): the CLOCK input's t\n")
+    old = """        float obs1[POL_OBS];
+        pol_observe(gb, grav, cmd, rel, vel, R.dec.prev_action, obs1);
+        if (pol_history(h) > 1) pol_hist_stack(&R.hist, obs1, s_job.obs);   // contract.py HistoryStacker
+        else std::memcpy(s_job.obs, obs1, sizeof(obs1));"""
+    assert t.count(old) == 1, "policy_run.cc: the observation changed: update port_from_esp.py"
+    t = t.replace(old, """        float obs1[POL_OBS_MAX];
+        if (net->skill) {
+            // port_from_esp.py (UNO Q): a version 2 walk, from its input blocks (the stride clock, ...) as
+            // firmware-dev's policy_step builds it; a version 1 file keeps the lines below
+            pol_obs_src_t src;
+            std::memcpy(src.gyro, gb, sizeof(gb));
+            std::memcpy(src.gravity, grav, sizeof(grav));
+            std::memcpy(src.cmd, cmd, sizeof(cmd));
+            std::memcpy(src.phase, cmd, sizeof(cmd));   // no PHASE block in a walk (pol_parse)
+            src.t_s = static_cast<double>(R.run_step) * h->ctrl_dt;
+            src.heading_err = R.hd.err;
+            src.pos = rel;
+            src.vel = vel;
+            src.prev_action = R.dec.prev_action;
+            pol_observe_prog(&net->prog, &src, obs1);
+            if (pol_history(h) > 1) pol_hist_stack_prog(&R.hist, &net->prog, obs1, s_job.obs);
+            else std::memcpy(s_job.obs, obs1, sizeof(float) * static_cast<size_t>(net->prog.frame));
+        } else {
+            pol_observe(gb, grav, cmd, rel, vel, R.dec.prev_action, obs1);
+            if (pol_history(h) > 1) pol_hist_stack(&R.hist, obs1, s_job.obs);   // contract.py HistoryStacker
+            else std::memcpy(s_job.obs, obs1, sizeof(float) * POL_OBS);
+        }""", 1)
+    old = "\n    R.late_run = R.late_in_step ? R.late_run + 1 : 0;\n"
+    assert t.count(old) == 1, "policy_run.cc: the late count changed: update port_from_esp.py"
+    t = t.replace(old, "\n    ++R.run_step;                       // port_from_esp.py (UNO Q): as firmware-dev\n" + old[1:], 1)
+    old = "    float     obs[POL_OBS * POL_HIST_MAX];"
+    assert t.count(old) == 1, "policy_run.cc: Job.obs changed: update port_from_esp.py"
+    t = t.replace(old, "    float     obs[POL_IN_MAX];          ", 1)
+    return t
+
+
+def hook_sprint_builtin(t):
+    """policy_run.cc: the UNO Q's own built-ins, "sprint" and the gallops "gallop_k3da", "gallop_fdb"
+    (python/policies/*.mpxp, POLICY_FILES), after the built-ins firmware-dev lists: never the default
+    (default_builtin_index takes the first for the robot)."""
+    old = """    { "sku1v2_recovery", sku1v2_recovery_mpxp_start, sku1v2_recovery_mpxp_end },
+#endif
+};"""
+    assert t.count(old) == 1, "policy_run.cc: BUILTINS changed: update port_from_esp.py"
+    return t.replace(old, """    { "sku1v2_recovery", sku1v2_recovery_mpxp_start, sku1v2_recovery_mpxp_end },
+#endif
+#ifdef MPX_POLICY_HAVE_SPRINT
+    // port_from_esp.py (UNO Q): the 4Q's sprint (mini_pupper_4_rl sku1_sprint), the app's "4Q RL Sprint"
+    { "sprint", sprint_mpxp_start, sprint_mpxp_end },
+#endif
+#ifdef MPX_POLICY_HAVE_GALLOP_K3DA
+    // port_from_esp.py (UNO Q): the 4Q's gallops (mini_pupper_4_rl gallop_sku1, format 2: a 3.5 Hz stride clock)
+    { "gallop_k3da", gallop_k3da_mpxp_start, gallop_k3da_mpxp_end },
+#endif
+#ifdef MPX_POLICY_HAVE_GALLOP_FDB
+    { "gallop_fdb", gallop_fdb_mpxp_start, gallop_fdb_mpxp_end },
+#endif
+#ifdef MPX_POLICY_HAVE_FROG_HOP
+    // port_from_esp.py (UNO Q): the KAIST hop, forward only (the app's "4Q Frog Hop")
+    { "frog_hop", frog_hop_mpxp_start, frog_hop_mpxp_end },
+#endif
+};""", 1)
 
 
 def hook_custom_policy(t):
@@ -178,10 +292,17 @@ extern "C" esp_err_t mpx_policy_custom_set(uint8_t *buf, size_t len, char *why, 
     if (!err) {
         std::memcpy(&hd, buf, sizeof(hd));
         if (hd.magic != MPXP_MAGIC) err = "not a policy file";
-        else if (hd.version != MPXP_VERSION) err = "unsupported policy file version";
+        else if (hd.version != MPXP_VERSION && hd.version != MPXP_VERSION_SKILL) err = "unsupported policy file version";
         else if (!(hd.flags & MPXP_FLAG_REMOTE)) err = "not a weightless (remote) copy";
         else if (hd.flags & MPXP_FLAG_GETUP) err = "a get-up, not a walk";
         else if (hd.total_size != len) err = "its size does not match its header";
+    }
+    if (!err && hd.version == MPXP_VERSION_SKILL) {
+        // a format 2 file: the UNO Q's runner takes its walks (hook_format2_runner), not its one-shots or get-ups
+        static pol_net_t pn;
+        const char *e = pol_parse(buf, len, &pn);
+        if (e) err = e;
+        else if (!pn.skill || pn.skill->mode != POL_MODE_CONTINUOUS) err = "a one-shot or get-up skill: the UNO Q runs uploaded walks only";
     }
     if (!err && mpx_policy_active()) err = "a run is on";
     if (!err && custom_release(why, why_len) != ESP_OK) err = why[0] ? why : "could not leave the uploaded policy";
@@ -327,6 +448,7 @@ def port_robot(esp):
     assert '#include "moves_mpe.inc"' in t
     t = t.replace('#include "moves_mpe.inc"', '#include "moves_mpe_inc.h"')
     t = hook_4q_robot(t)
+    t = hook_wall_robot(t)
     write("robot.cpp", HEADER_NOTE.format(src="main/robot/robot.cc") + with_math(t))
 
     # ---- moves_mpe.inc: the TrajOpt player reads streamed rows, not a table in flash
@@ -511,7 +633,13 @@ def port_display(esp):
 # with tools/policy/export_mpxp.py, the robot field "sku1": the 4Q has the SKU1's legs and runs as "sku1",
 # board_config.h). They sit in firmware-dev's built-in slots: the walk ("default"), the recovery walker
 # ("sku1v2_recovery", the same walker) and its get-up ("getup_sku1"). No SKU1 or SKU2 policies.
-POLICY_FILES = ("default", "getup_sku1", "sku1v2_recovery")   # python/policies: the 4Q's
+# One slot of the UNO Q's own, "sprint" (hook_sprint_builtin): mini_pupper_4_rl's SKU1 sprint
+# (skills/walker/policies/sku1_sprint/sprint_sku1.mpxp, format 2 -> 1 by claw/rl_upload.py to_format1, named
+# "sku4q_sprint"), the app's "4Q RL Sprint" (tools/patch_m_js.py); and two of its SKU1 gallops
+# (gallop_sku1/gallop_sku1_k3da.mpxp and _fdb.mpxp, named "sku4q_gallop_k3da" / "_fdb"), format 2 files: their
+# input blocks carry a 3.5 Hz stride clock (hook_format2_runner), the app's "4Q Gallop" cards; and the KAIST hop
+# (frog_hop_sku1_forward.mpxp, format 2 -> 1, named "sku4q_frog_hop"), the app's "4Q Frog Hop".
+POLICY_FILES = ("default", "getup_sku1", "sku1v2_recovery", "sprint", "gallop_k3da", "gallop_fdb", "frog_hop")
 MPXP_FLAG_REMOTE = 0x40000000
 KEEP_FIXTURES = 6       # of the file's 32: the MCU checks Linux's network against these at every load
 
@@ -575,16 +703,26 @@ def write_policy_files(rdir):
     write("policy_files.h", "\n".join(out_h))
 
 
-def port_policy(esp):
-    """the RL runner (policy_run.cc, policy_core.c, http_policy.cc): on the MCU, the networks on Linux"""
+def port_policy(esp, core):
+    """the RL runner (policy_run.cc, policy_core.c, http_policy.cc): on the MCU, the networks on Linux.
+    policy_core.c/.h from firmware-dev (`core`): format 2 files (port_policy_core)"""
     rdir = os.path.join(esp, "main", "rl")
     note = HEADER_NOTE
+    port_policy_core(os.path.join(core, "main", "rl"))
+    write("mpx_policy.h", note.format(src="main/rl/mpx_policy.h") + plumb(read(os.path.join(rdir, "mpx_policy.h")), False))
+    port_policy_run(esp, rdir)
+
+
+def port_policy_core(rdir):
+    """policy_core.c/.h (firmware-dev's: version 1 and 2 files), with the network on Linux for a weightless file"""
+    note = HEADER_NOTE.replace("mpv2onlyRL/", "firmware-dev/")
     t = read(os.path.join(rdir, "policy_core.h"))
     t = t.replace("#define MPXP_DEC_MAGIC", "#define MPXP_FLAG_REMOTE 0x40000000u   /* UNO Q: no weights here, the network runs on Linux "
                   "(port_from_esp.py strip_policy, policy_remote.cpp) */\n#define MPXP_DEC_MAGIC", 1)
-    t = t.replace("/** Check and index a file.", "/** UNO Q: the network of a MPXP_FLAG_REMOTE file, on Linux (policy_remote.cpp). */\n"
+    assert t.count("/** Check and index a file") == 1, "policy_core.h changed: update port_from_esp.py"
+    t = t.replace("/** Check and index a file", "/** UNO Q: the network of a MPXP_FLAG_REMOTE file, on Linux (policy_remote.cpp). */\n"
                   "void mpx_pol_remote_forward(const pol_net_t *net, const float *obs, float act[POL_ACT]);\n\n"
-                  "/** Check and index a file.", 1)
+                  "/** Check and index a file", 1)
     assert "mpx_pol_remote_forward" in t and "MPXP_FLAG_REMOTE" in t
     write("policy_core.h", note.format(src="main/rl/policy_core.h") + plumb(t, False))
 
@@ -610,8 +748,11 @@ def port_policy(esp):
     }
     float *x = work, *y = work + net->max_width;""")
     write("policy_core.c", note.format(src="main/rl/policy_core.c") + with_math(plumb(t, False)))
-    write("mpx_policy.h", note.format(src="main/rl/mpx_policy.h") + plumb(read(os.path.join(rdir, "mpx_policy.h")), False))
 
+
+def port_policy_run(esp, rdir):
+    """policy_run.cc (mpv2onlyRL's runner), policy_files.c, the /v1/policy handlers, cJSON"""
+    note = HEADER_NOTE
     t = read(os.path.join(rdir, "policy_run.cc"))
     a = t.index('extern "C" {\nextern const uint8_t default_mpxp_start[]')
     b = t.index("}\n", t.index("#endif\n}", a)) + 2
@@ -638,7 +779,10 @@ def port_policy(esp):
     t = t.replace("std::sort(v, v + n);", "for (int i = 1; i < n; ++i) {        /* insertion sort (was std::sort) */\n"
                   "        const float x = v[i];\n        int j = i - 1;\n"
                   "        while (j >= 0 && v[j] > x) { v[j + 1] = v[j]; --j; }\n        v[j + 1] = x;\n    }")
+    t = hook_format2_runner(t)      # format 2 walks: their input blocks (the stride clock), firmware-dev's way
+    t = hook_sprint_builtin(t)      # "sprint": the 4Q's sprint, a built-in (python/policies/sprint.mpxp)
     t = hook_custom_policy(t)       # "custom": the uploaded walk, in RAM (python/claw/rl_upload.py)
+    t = hook_wall_policy(t)         # "Stop before walls" (the Qwiic Distance sensor)
     write("policy_run.cpp", note.format(src="main/rl/policy_run.cc") + with_math(plumb(t)))
 
     write_policy_files(rdir)
@@ -770,16 +914,19 @@ def port_http(esp):
 
 
 def main():
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 3):
         raise SystemExit(__doc__)
     esp = os.path.abspath(sys.argv[1])
+    core = os.path.abspath(sys.argv[2]) if len(sys.argv) == 3 else os.path.join(os.path.dirname(esp), "firmware-dev")
+    if not os.path.isfile(os.path.join(core, "main", "rl", "policy_core.c")):
+        raise SystemExit("no firmware-dev (its main/rl/policy_core.c) at " + core + ": give its path second")
     if not os.path.isfile(os.path.join(esp, "main", "robot", "robot.cc")):
         raise SystemExit("not an mpv2onlyRL folder: " + esp)
     print("porting from", esp)
     port_robot(esp)
     port_bosch(esp)
     port_display(esp)
-    port_policy(esp)
+    port_policy(esp, core)
     port_trajopt(esp)
     port_http(esp)
     print("done. Build the app as usual (arduino-app-cli app restart <app>).")

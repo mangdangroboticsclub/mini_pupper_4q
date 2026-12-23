@@ -4,6 +4,19 @@ Installing Mini Pupper 4Q on the Arduino UNO Q, and using its features. How it i
 
 ## Install / update
 
+**The easy way, on the board:** clone the repository and run the setup. It does steps 1 to 5 below, can be run
+again at any time (that is also the update), and never touches the robot's own files.
+
+    git clone --depth 1 https://github.com/mangdangroboticsclub/mini_pupper_4q.git ~/mini_pupper_4q
+    bash ~/mini_pupper_4q/tools/setup_board.sh
+
+    cd ~/mini_pupper_4q && git pull && bash tools/setup_board.sh      # update later
+    bash ~/mini_pupper_4q/tools/setup_board.sh --check                # look only: what is missing?
+
+`--no-wifi` leaves step 5 out. When something goes wrong: [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
+
+### By hand
+
 1. **Once: the Bridge at 460800 baud.** The face's GIFs and the RL policy need
    more than the router's default 115200. On the board:
 
@@ -22,7 +35,8 @@ Installing Mini Pupper 4Q on the Arduino UNO Q, and using its features. How it i
 2. **The MCU sketch is flashed with arduino-cli, not App Lab.** App Lab builds
    sketches in the core's "dynamic" mode, where the code is loaded into the
    MCU's 256 KB sketch RAM; this sketch (~400 KB of code: robot, LVGL, RL) does
-   not fit there. In "static" mode it runs from the 768 KB flash partition.
+   not fit there. The core must be 1.1.0 or newer (a new board has 0.51.0): `arduino-cli core update-index`,
+   then `arduino-cli core install arduino:zephyr@1.1.0`. In "static" mode it runs from the 768 KB flash partition.
    The app folder therefore has no `sketch/`: App Lab runs only the Python side
    and leaves the MCU alone. On the board:
 
@@ -34,7 +48,8 @@ Installing Mini Pupper 4Q on the Arduino UNO Q, and using its features. How it i
    starting at power-on.) Run this again whenever `sketch/` changes.
 3. The Linux side: copy `python`, `assets`, `tools`, `app.yaml` to
    `~/ArduinoApps/mpx_unoq/` (and no `sketch` folder there), then
-   `arduino-app-cli app restart ~/ArduinoApps/mpx_unoq`. Restart it the same way after
+   `arduino-app-cli app restart ~/ArduinoApps/mpx_unoq` (if it then says "Is Running" and the page is refused:
+   `app stop`, ten seconds, `app start`). Restart it the same way after
    copying any Python file: the app reads its code only when it starts. The first start
    installs `python/requirements.txt` (numpy, cryptography, websockets, wasmtime, lupa):
    the board needs internet then.
@@ -108,6 +123,36 @@ is nothing to set in software for it.
 At boot the ESP's boot check runs (each board's replies, the SPI line): a problem
 shows on the screen for 30 s and in `/unoq/log`.
 
+## Qwiic: LED Matrix, Buzzer, Distance
+
+The UNO Q's own Qwiic connector is a free I2C bus of the microcontroller (`Wire1`, 3.3 V); the robot's
+IMU is on the other one (`Wire`). Plug a **Modulino LED Matrix** in with its Qwiic cable, at any time: the
+web app's **Settings -> Qwiic** card shows it, and puts a text, an icon or your drawing on it. It comes
+back by itself after a restart. "Upside down" is for how it is mounted.
+
+From a program: `POST http://<board>:7000/v1/qwiic/matrix` with `{"text": "HELLO"}`, `{"icon": "heart"}`,
+`{"pixels": [8 rows of 12, "#" = on]}` or `{"off": true}`; `GET /v1/qwiic?scan=1` lists what is plugged in.
+
+**Modulino Buzzer:** six tunes on the card; `POST /v1/qwiic/buzzer` with `{"tune": "happy"}` or your own
+`{"notes": [[440, 200], [0, 50], [880, 200]]}` (Hz, ms). It also beeps at a wall and plays after each flip of the
+Backflip test (the card's "Sounds" switch).
+
+**Modulino Distance:** the live distance (up to about 1.2 m) on the card and in `GET /v1/qwiic?live=1`. With
+**Stop before walls** on (off by default), the walks lose their forward speed when something is nearer than
+20 / 30 / 50 cm, and earlier when the robot is fast: stick, walk buttons, voice, RL walks. Turning, sideways and
+backing up still work; the matrix shows "!". Mount it at the front, level, with nothing in its view (it sees a
+cone of about 18 degrees: too low or tilted down, it sees the floor). Tricks, jumps and skills that move the
+joints themselves do not ask. It is a comfort, not a safety device: it can miss glass, very dark or thin things,
+and with the sensor unplugged the robot walks on (the card says so).
+
+- `sketch/qwiic.cpp` owns the bus (a low-priority task, started when first used); `python/qwiic.py` makes
+  the pictures. New icons go into `ICONS` there: no new sketch.
+- Other modules can be chained on the same cable. They are listed by name but do nothing yet: to add one, read
+  or write it in `sketch/qwiic.cpp`'s task (never from a Bridge function or a walk), report it in
+  `mpx_qwiic_state`, and give it a route in `python/qwiic.py` and a part of the card in `python/qwiic_ui.js`.
+  `tools/claw_test/test_qwiic.py` runs all of it on a PC with pretend modules. Two of the same kind need different addresses (Arduino_Modulino's AddressChanger).
+- The matrix draws up to 200 mA with every LED on, from the board's 3.3 V.
+
 ## Display page
 
 As on the ESP: brightness, flip / mirror / shift, colours, emotions, text, and the
@@ -121,6 +166,20 @@ The 4Q's own policies are built in: its recovery walker (`sku4q_recovery_walker`
 slots "walk" (`default.mpxp`) and `sku1v2_recovery`, the RL page's Balance + get up / keep up)
 and its get-up (`sku4q_recovery_getup`, `getup_sku1.mpxp`). The 4Q runs as an "sku1" robot
 (the SKU1's legs and IMU frame). The RL page works as on the ESP.
+
+Four more of the 4Q's own (from mini_pupper_4_rl), each with its card in Store -> RL skills:
+
+| Slot | Card | What it is |
+|---|---|---|
+| `sprint` | 4Q RL Sprint | a fast walk, Sprint 0.5 / 0.6 / 0.7 m/s, runs of 2 / 3 / 5 s |
+| `gallop_fdb` | 4Q Gallop · Steady | a gallop on a 3.5 Hz stride clock, 0.4 / 0.45 / 0.5 m/s, runs of 3 / 5 / 8 s |
+| `gallop_k3da` | 4Q Gallop · Fluid | the smoother-looking gallop; it drifts left: give it room |
+| `frog_hop` | 4Q Frog Hop | the KAIST hop, forward only, 0.4 / 0.5 / 0.6 m/s, runs of 2 / 3 / 5 s |
+
+The gallops are format 2 files: their input carries the stride clock (sin / cos of 2 pi 3.5 Hz t, t from when the
+network starts driving). The runner reads a format 2 walk's input blocks as firmware-dev does (its policy_core.c,
+port_from_esp.py hook_format2_runner); Linux (policy_net.py) and the Bridge (policy_remote.cpp) take the input layout
+from the file. Format 1 files run exactly as before.
 
 The networks themselves (0.13 - 0.77 MB of weights each) do not fit the MCU: it
 keeps the files without their weights (`sketch/policy_files.c`) and, at every
@@ -160,8 +219,10 @@ again and the copy is handed over, not selected (`mpx rl use custom` selects it)
   gives the same file as `mpx rl export --format 1`. What it said that format 1 cannot carry
   is kept in `fs/rl/custom.json` and applied while "custom" drives: **forward only** (the
   stick's backward, sideways and turn are held at 0; the heading is held) and a run limit.
-- **Refused, with the reason:** get-ups, one-shot skills (jumps, tricks), format 2 files with
-  other inputs (clock, phase, heading error), SKU2 policies. The previous "custom" stays.
+  A format 2 walk with other inputs (a stride clock like the gallops, the heading error) is
+  kept as format 2 and runs as it is.
+- **Refused, with the reason:** get-ups, one-shot skills (jumps, tricks, anything with a
+  phase input), SKU2 policies. The previous "custom" stays.
 - A name that clashes with a built-in gets `~up` (e.g. `sku4q_recovery_walker~up`).
 
 ## Cloud, skills and the Local brain
@@ -171,6 +232,11 @@ skills runtime and ESP-Claw:
 
 - **Identity:** the robot's ID (`MPX-...`) comes from the MCU's hardware UID; the key is in
   `.identity/` (never in git). Check: `http://<board>:7000/v1/gateway/config`.
+- **Enrollment** (the robot's key, sealed, to the cloud) is on by default, as on the ESP: a new
+  board enrolls by itself at its first start with internet. The Store needs it to sell to and
+  install on this robot; without it, buying fails with 502 and the Store's error says why.
+  `enrollment_state` in `/v1/gateway/config` should be `activated`. To turn it off:
+  `"cloud": {"enroll": false}` in the app folder's `settings.json`, or `MPX_ENROLL=0`.
 - **Marketplace skills:** the Store installs skills as on the ESP (its Lua deploy scripts,
   `.mpxe` encrypted for this robot); they run on Linux in wasmtime and move the robot through
   the MCU (`mp_sk`), with the ESP's dead-man (3 s) and watchdog (60 s). A skill's movement

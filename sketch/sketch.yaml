@@ -4,12 +4,16 @@
 # link_mode=static: the code runs from the 768 KB flash partition.
 # wait_linux_boot=no: the sketch starts at power-on (the boot screen), not
 # after Linux.
+# Pinned: core 1.1.0 no longer bundles the Bridge (Arduino_RouterBridge and Arduino_RPClite are libraries now,
+# and a profile build uses only the libraries listed here).
 profiles:
   default:
     fqbn: arduino:zephyr:unoq:link_mode=static,wait_linux_boot=no
     platforms:
-      - platform: arduino:zephyr
+      - platform: arduino:zephyr (1.1.0)
     libraries:
+      - Arduino_RouterBridge (0.4.4)
+      - Arduino_RPClite (0.4.0)
       - MsgPack (0.4.2)
       - DebugLog (0.8.4)
       - ArxContainer (0.7.0)

@@ -20,6 +20,7 @@
   <a href="#what-it-can-do">What it can do</a> ·
   <a href="#get-one">Get one</a> ·
   <a href="#quick-start">Quick start</a> ·
+  <a href="#add-ons-qwiic-modules">Add-ons</a> ·
   <a href="#program-it-with-the-sdk">SDK</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="#roadmap">Roadmap</a>
@@ -89,28 +90,70 @@ This repository runs it on an **Arduino UNO Q** mounted on the Mini Pupper UNO Q
 
 **1. Hardware.** Mini Pupper 4, an Arduino UNO Q and the Mini Pupper UNO Q daughterboard.
 
-**2. Install.** Once per board, first set the Bridge to its faster serial speed
-([Install, step 1](docs/GUIDE.md#install--update)). Then, on your PC:
+**2. First start of the board.** Connect the UNO Q to your PC with USB-C, open
+[Arduino App Lab](https://www.arduino.cc/en/software/) and follow it once: name, password, Wi-Fi.
+Then close App Lab.
+
+**3. Install.** Put the robot on a stand, log in to the board and run two commands. They do everything:
+the settings, the microcontroller, the app, the start at power-on and the Wi-Fi.
 
 ```bash
-git clone https://github.com/mangdangroboticsclub/mini_pupper_4q.git
-cd mini_pupper_4q
-ssh arduino@<robot IP> "mkdir -p ~/mpx_mcu ~/ArduinoApps/mpx_unoq"
-
-# the microcontroller
-scp -r sketch arduino@<robot IP>:/home/arduino/mpx_mcu/
-ssh arduino@<robot IP> "cd ~/mpx_mcu/sketch && arduino-cli compile --upload ."
-
-# the Linux app
-scp -r python assets tools app.yaml arduino@<robot IP>:/home/arduino/ArduinoApps/mpx_unoq/
-ssh arduino@<robot IP> "arduino-app-cli app restart ~/ArduinoApps/mpx_unoq"
+ssh arduino@<board name>.local
+```
+```bash
+git clone --depth 1 https://github.com/mangdangroboticsclub/mini_pupper_4q.git ~/mini_pupper_4q
+```
+```bash
+bash ~/mini_pupper_4q/tools/setup_board.sh
 ```
 
-Start at power-on, Wi-Fi setup, camera and headset: [the full install guide](docs/GUIDE.md#install--update).
+It takes 10 to 20 minutes the first time and ends with the robot's address. (`git: command not found`?
+`sudo apt install -y git` first.)
 
-**3. Open the web app.** The robot shows its address on its screen. Open `http://<robot IP>:7000` on
-your phone or PC. With no Wi-Fi, the robot opens its own network `MPX-Dog-XXXXXX`: join it and open
-`http://192.168.2.1`.
+**4. Open the web app.** Go to `http://<robot IP>:7000` on your phone or PC (the address is also on the
+robot's screen). Do **Settings → Calibration** first, still on the stand. With no Wi-Fi, the robot opens
+its own network `MPX-Dog-XXXXXX`: join it and open `http://192.168.2.1:7000`.
+
+**Update later:**
+
+```bash
+cd ~/mini_pupper_4q && git pull && bash tools/setup_board.sh
+```
+
+**Something wrong?** `bash ~/mini_pupper_4q/tools/setup_board.sh --check` says what to fix, and
+[Troubleshooting](docs/TROUBLESHOOTING.md) has the problems we ran into ourselves.
+Camera, headset and the steps by hand: [the install guide](docs/GUIDE.md#install--update).
+
+## Add-ons: Qwiic modules
+
+<table>
+  <tr>
+    <td width="38%"><img src="docs/media/qwiic-card.png" alt="The Qwiic card in the web app: distance, stop before walls, buzzer tunes and LED matrix icons"></td>
+    <td valign="top">
+      The UNO Q has a Qwiic connector. Plug a module in, chain more behind it, and it appears in the web
+      app under <b>Settings → Qwiic</b>. No soldering, no code. All of them are optional.<br><br>
+      <b><a href="https://store.arduino.cc/products/modulino-led-matrix">Modulino LED Matrix</a></b><br>
+      Scrolling text, icons, animations or your own drawing.<br><br>
+      <b>Modulino Distance</b><br>
+      Shows the distance ahead. Turn on <i>Stop before walls</i> and the robot stops walking forward in
+      front of an obstacle.<br><br>
+      <b>Modulino Buzzer</b><br>
+      Tunes and beeps: at a wall, and after each flip of the backflip test.<br><br>
+      <sub>Stop before walls is a comfort, not a safety device: it can miss glass and dark objects, and
+      tricks do not use it.</sub>
+    </td>
+  </tr>
+</table>
+
+Use them from your own program too:
+
+```bash
+curl -X POST http://<robot IP>:7000/v1/qwiic/matrix -d '{"text": "HELLO"}'
+curl -X POST http://<robot IP>:7000/v1/qwiic/buzzer -d '{"tune": "happy"}'
+curl "http://<robot IP>:7000/v1/qwiic?live=1"
+```
+
+Mounting, all commands and how to add another module: [Qwiic guide](docs/GUIDE.md#qwiic-led-matrix-buzzer-distance).
 
 ## Program it with the SDK
 
@@ -155,7 +198,7 @@ does everything that needs memory, networking or AI.
 The microcontroller owns every motor and sensor. Linux reaches it only through the Arduino Bridge,
 so the robot stays safe when Linux is busy or restarting.
 
-More: [Architecture](docs/ARCHITECTURE.md) · [Install and user guide](docs/GUIDE.md)
+More: [Architecture](docs/ARCHITECTURE.md) · [Install and user guide](docs/GUIDE.md) · [Troubleshooting](docs/TROUBLESHOOTING.md)
 
 ## Roadmap
 
@@ -163,7 +206,10 @@ More: [Architecture](docs/ARCHITECTURE.md) · [Install and user guide](docs/GUID
 - [x] RL walker and get-up; upload your own walks with `mpx rl upload`
 - [x] Marketplace skills, cloud identity and the Pupper chat with an on-robot agent
 - [x] Camera, *Look at me* and voice commands
+- [x] Qwiic add-ons: LED Matrix, Distance and Buzzer
+- [x] One-command board setup and self-check
 - [ ] Upload your own get-ups and one-shot skills (jumps, tricks)
+- [ ] More Qwiic modules (buttons, knob, light, temperature)
 - [ ] Agent memory, scheduler and sub-agents
 - [ ] Skills that play music and listen through the microphone
 - [ ] OpenClaw cloud commands

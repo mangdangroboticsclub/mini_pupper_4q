@@ -35,4 +35,4 @@ add("build/a.wasm", {"slug": "abitest", "title": "ABI test", "description": "exe
 add("build/b.wasm", {"slug": "spinner", "behaviour": True})
 add("build/c.wasm", {"slug": "moonwalk", "title": "Moonwalk", "description": "Slides backwards like Michael Jackson", "provides_gait": "moonwalk", "tags": ["dance", "moon walk"], "abi": 9})
 EOF
-python3 -m pytest -q -p no:cacheprovider -W ignore test_claw.py test_rl_upload.py "$@"
+python3 -m pytest -q -p no:cacheprovider -W ignore test_claw.py test_rl_upload.py test_web.py test_qwiic.py test_setup_board.py "$@"

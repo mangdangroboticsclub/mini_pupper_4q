@@ -226,7 +226,7 @@ def test_format2_walk_is_its_format1_file():
     w = walker()
     one, meta = to_format1(format2(w))
     assert one == w
-    assert meta == {"title": "KAIST bound", "forward_only": True, "start_stop": False, "max_s": 0.0}
+    assert meta == {"title": "KAIST bound", "forward_only": True, "start_stop": False, "max_s": 0.0, "format": 1}
     m = {}
     out, notes = check(format2(remake(w, name="bound_sku1_fwd")), meta=m)
     assert out == remake(w, name="bound_sku1_fwd") and m["forward_only"]
@@ -240,8 +240,7 @@ def test_format2_walk_is_its_format1_file():
 def test_format2_refusals():
     w = walker()
     for block, word in ((skl(mode=1), "one-shot"), (skl(mode=2), "get-up"),
-                        (skl(inputs=(1, 2, 5, 6, 7, 8), params={5: 2.0}), "clock"),
-                        (skl(inputs=(1, 2, 3, 6, 7, 8, 9)), "heading error")):
+                        (skl(inputs=(1, 2, 4, 6, 7, 8)), "phase")):
         with pytest.raises(ValueError) as e:
             check(format2(w, block))
         assert e.value.args[0][0] == 422 and word in e.value.args[0][1], e.value.args
@@ -311,3 +310,29 @@ def test_filter_route(tmp_path, emu):
     assert json.loads(test_claw.FORWARDED[-1][2])["vx"] == -0.5
     esp_api.POLICY_FILTERS[:] = []
     esp_api.POLICY_SELECTED[:] = []
+
+
+def gallop():
+    return open(os.path.join(POL, "gallop_k3da.mpxp"), "rb").read()
+
+
+def test_format2_clock_walk_stays_format2(tmp_path):
+    """a walk with a stride clock (the gallops): kept as format 2, its input blocks read by the runner"""
+    g = gallop()
+    out, notes = check(g)
+    assert out == g and struct.unpack_from("<I", out, 4)[0] == 2
+    assert "run as it is (inputs: gyro, gravity, command, joint pos, joint vel, previous action, clock)" in notes[0]
+    rl, mcu = make(tmp_path)
+    renamed = bytearray(g)
+    renamed[16:64] = b"my_gallop".ljust(48, b"\0")
+    struct.pack_into("<I", renamed, 12, zlib.crc32(bytes(renamed[16:])) & 0xFFFFFFFF)
+    st, j = rl.upload(bytes(renamed))
+    assert st == 200 and j["builtin"] == "custom" and j["name"] == "my_gallop", j
+    assert struct.unpack_from("<I", mcu.slot, 4)[0] == 2                     # the MCU's copy is format 2 too
+    assert mcu.slot[-340:-336] == b"SKL1" and len(mcu.slot) == 12968
+    assert rl.policies.added == ["my_gallop"]
+    assert rl.policy_filter({"action": "cmd", "vx": -0.2, "vy": 0, "wz": 0.3})["vx"] == -0.2   # a stick skill: no clamp
+    # a clock declared on a network of the wrong size is refused
+    with pytest.raises(ValueError) as e:
+        check(format2(walker(), skl(inputs=(1, 2, 3, 6, 7, 8, 5), params={5: 3.5})))
+    assert "450 inputs for a 10-step history of 47" in e.value.args[0][1]

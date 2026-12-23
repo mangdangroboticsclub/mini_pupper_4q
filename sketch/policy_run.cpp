@@ -77,6 +77,7 @@
 #include "shim_esp.h"
 
 #include "policy_core.h"
+#include "qwiic.h"          /* port_from_esp.py: mpx_wall_vx() */
 #include "driver_board.h"
 #include "robot.h"
 #include "voice_glue.h"      /* no voice on the UNO Q: no-ops */
@@ -348,6 +349,7 @@ struct Run {
     double    gu_phase0;              //   the phase it started at
     bool      climb_only;             // Climb: stand, CLIMB, then give the robot back
     uint32_t  cl_step;                // CLIMB: policy steps since the climb began (its phase step)
+    uint32_t  run_step;               // port_from_esp.py (UNO Q): policy steps since the driving network began (CLOCK)
     float     seconds, hold_s;
     double    off[POL_N];
     int       stand_dd[POL_N];
@@ -405,7 +407,7 @@ enum : int { JOB_IDLE = 0, JOB_RUNNING = 1, JOB_DONE = 2 };
 struct Job {
     const pol_net_t *net;
     float    *work;
-    float     obs[POL_OBS * POL_HIST_MAX];   // dims[0] floats: the observation, or its history
+    float     obs[POL_IN_MAX];             // dims[0] floats: the observation, or its history
     float     raw[POL_ACT];
     uint32_t  step;                   // CLIMB: the phase step of the observation (pol_climb_action)
     uint32_t  us;                     // the evaluation, start to end (ticks included)
@@ -745,6 +747,7 @@ void enter_run(bool from_pose = false)
     // the heading held from here. A recovery walk handed back from its get-up: its decoder seeded from the measured
     // pose (runner.loop: walker_decoder.reset(pos)), the fall detector cleared.
     pol_hist_reset(&R.hist, pol_history(s_net.h));
+    R.run_step = 0;                  // port_from_esp.py (UNO Q): the CLOCK input's t
     pol_heading_reset(&R.hd);
     double rel[POL_N];
     pos_rel(rel);
@@ -767,6 +770,7 @@ void enter_getup()
     R.net = &s_gu_net;
     R.work = s_gu_work;
     pol_hist_reset(&R.hist, pol_history(s_gu_net.h));
+    R.run_step = 0;                  // port_from_esp.py (UNO Q): the CLOCK input's t
     // A recovery get-up: the run's calibration for it (the robot's own, or its file's), its decoder seeded from the
     // measured pose (runner.loop: getup.decoder.reset(pos)). Others start at the stand, as omniRL's training does.
     if (s_gu_net.dec) std::memcpy(R.off, R.off_gu, sizeof(R.off));
@@ -800,6 +804,7 @@ void enter_climb()
     R.net = &s_cl_net;
     R.work = s_cl_work;
     pol_hist_reset(&R.hist, pol_history(s_cl_net.h));
+    R.run_step = 0;                  // port_from_esp.py (UNO Q): the CLOCK input's t
     pol_decoder_reset(&R.dec);
     pol_vel_reset(&R.vf);
     double rel[POL_N];
@@ -928,6 +933,7 @@ void policy_step()
     std::memcpy(cmdf, s_cmd, sizeof(cmdf));
     portEXIT_CRITICAL(&s_mux);
     double cmd[3] = { cmdf[0], cmdf[1], cmdf[2] };
+    if (cmd[0] > 0.0 && mpx_wall_vx(cmdf[0] * 1000.0f) <= 0.0f) cmd[0] = 0.0;   // port_from_esp.py: a wall ahead
     if (!(h->flags & MPXP_FLAG_OMNI)) cmd[1] = cmd[2] = 0.0;
     if (h->flags & MPXP_FLAG_HEADING) {
         // A terrain / stairs walk was trained with its yaw rate from a heading loop (runner.HeadingLoop): the
@@ -986,10 +992,28 @@ void policy_step()
         R.late_in_step = true;
         R.log_late = true;
     } else {
-        float obs1[POL_OBS];
-        pol_observe(gb, grav, cmd, rel, vel, R.dec.prev_action, obs1);
-        if (pol_history(h) > 1) pol_hist_stack(&R.hist, obs1, s_job.obs);   // contract.py HistoryStacker
-        else std::memcpy(s_job.obs, obs1, sizeof(obs1));
+        float obs1[POL_OBS_MAX];
+        if (net->skill) {
+            // port_from_esp.py (UNO Q): a version 2 walk, from its input blocks (the stride clock, ...) as
+            // firmware-dev's policy_step builds it; a version 1 file keeps the lines below
+            pol_obs_src_t src;
+            std::memcpy(src.gyro, gb, sizeof(gb));
+            std::memcpy(src.gravity, grav, sizeof(grav));
+            std::memcpy(src.cmd, cmd, sizeof(cmd));
+            std::memcpy(src.phase, cmd, sizeof(cmd));   // no PHASE block in a walk (pol_parse)
+            src.t_s = static_cast<double>(R.run_step) * h->ctrl_dt;
+            src.heading_err = R.hd.err;
+            src.pos = rel;
+            src.vel = vel;
+            src.prev_action = R.dec.prev_action;
+            pol_observe_prog(&net->prog, &src, obs1);
+            if (pol_history(h) > 1) pol_hist_stack_prog(&R.hist, &net->prog, obs1, s_job.obs);
+            else std::memcpy(s_job.obs, obs1, sizeof(float) * static_cast<size_t>(net->prog.frame));
+        } else {
+            pol_observe(gb, grav, cmd, rel, vel, R.dec.prev_action, obs1);
+            if (pol_history(h) > 1) pol_hist_stack(&R.hist, obs1, s_job.obs);   // contract.py HistoryStacker
+            else std::memcpy(s_job.obs, obs1, sizeof(float) * POL_OBS);
+        }
         s_job.net = net;
         s_job.work = R.work;
         s_job.step = R.cl_step;
@@ -998,6 +1022,7 @@ void policy_step()
         xTaskNotifyGive(s_infer);
     }
 
+    ++R.run_step;                       // port_from_esp.py (UNO Q): as firmware-dev
     R.late_run = R.late_in_step ? R.late_run + 1 : 0;
     portENTER_CRITICAL(&s_mux);
     s_st.steps++;
@@ -2190,6 +2215,21 @@ const Builtin BUILTINS[] = {
 #ifdef MPX_POLICY_HAVE_SKU1V2_RECOVERY
     // the same for SKU1 v2 (405 g; trained with the recovery recipe on SKU1 v2), with getup_sku1.mpxp
     { "sku1v2_recovery", sku1v2_recovery_mpxp_start, sku1v2_recovery_mpxp_end },
+#endif
+#ifdef MPX_POLICY_HAVE_SPRINT
+    // port_from_esp.py (UNO Q): the 4Q's sprint (mini_pupper_4_rl sku1_sprint), the app's "4Q RL Sprint"
+    { "sprint", sprint_mpxp_start, sprint_mpxp_end },
+#endif
+#ifdef MPX_POLICY_HAVE_GALLOP_K3DA
+    // port_from_esp.py (UNO Q): the 4Q's gallops (mini_pupper_4_rl gallop_sku1, format 2: a 3.5 Hz stride clock)
+    { "gallop_k3da", gallop_k3da_mpxp_start, gallop_k3da_mpxp_end },
+#endif
+#ifdef MPX_POLICY_HAVE_GALLOP_FDB
+    { "gallop_fdb", gallop_fdb_mpxp_start, gallop_fdb_mpxp_end },
+#endif
+#ifdef MPX_POLICY_HAVE_FROG_HOP
+    // port_from_esp.py (UNO Q): the KAIST hop, forward only (the app's "4Q Frog Hop")
+    { "frog_hop", frog_hop_mpxp_start, frog_hop_mpxp_end },
 #endif
 };
 constexpr int N_BUILTINS = static_cast<int>(sizeof(BUILTINS) / sizeof(BUILTINS[0]));
@@ -3521,10 +3561,17 @@ extern "C" esp_err_t mpx_policy_custom_set(uint8_t *buf, size_t len, char *why, 
     if (!err) {
         std::memcpy(&hd, buf, sizeof(hd));
         if (hd.magic != MPXP_MAGIC) err = "not a policy file";
-        else if (hd.version != MPXP_VERSION) err = "unsupported policy file version";
+        else if (hd.version != MPXP_VERSION && hd.version != MPXP_VERSION_SKILL) err = "unsupported policy file version";
         else if (!(hd.flags & MPXP_FLAG_REMOTE)) err = "not a weightless (remote) copy";
         else if (hd.flags & MPXP_FLAG_GETUP) err = "a get-up, not a walk";
         else if (hd.total_size != len) err = "its size does not match its header";
+    }
+    if (!err && hd.version == MPXP_VERSION_SKILL) {
+        // a format 2 file: the UNO Q's runner takes its walks (hook_format2_runner), not its one-shots or get-ups
+        static pol_net_t pn;
+        const char *e = pol_parse(buf, len, &pn);
+        if (e) err = e;
+        else if (!pn.skill || pn.skill->mode != POL_MODE_CONTINUOUS) err = "a one-shot or get-up skill: the UNO Q runs uploaded walks only";
     }
     if (!err && mpx_policy_active()) err = "a run is on";
     if (!err && custom_release(why, why_len) != ESP_OK) err = why[0] ? why : "could not leave the uploaded policy";

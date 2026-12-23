@@ -14,7 +14,11 @@
  * time that Linux's copy is the one the runner stacked (a shadow of the last
  * input): the step after it (send 1 frame), a fresh start (every frame the
  * same: Linux resets), or anything else - the self-test's fixtures - the
- * whole input in pieces. */
+ * whole input in pieces.
+ *
+ * The frame is the file's program (policy_core.c pol_parse: a version 2 file's input blocks, e.g. 47 floats with the
+ * gallop's stride clock; a version 1 file's 45 as gyro, gravity, command, joint pos, joint vel, previous action), and
+ * a stacked input is per block, each block's frames oldest to newest (pol_hist_stack_prog). */
 #include <Arduino_RouterBridge.h>
 #include <math.h>
 #include <string.h>
@@ -27,13 +31,12 @@ const char *TAG = "pol_remote";
 using Bin = MsgPack::bin_t<uint8_t>;
 
 enum : int { F_PUSH = 0, F_RESET = 1, F_FULL = 2 };
-constexpr int TERM[7] = { 0, 3, 6, 9, 21, 33, 45 };   /* contract.py OBS_TERMS, as pol_hist_stack */
 constexpr size_t PIECE = 200;
 
 struct Shadow {
     uint32_t id = 0;
     int len = 0;
-    float in[POL_OBS * POL_HIST_MAX];
+    float in[POL_IN_MAX];
     bool valid = false;
 };
 Shadow s_shadow[4];
@@ -57,13 +60,14 @@ Shadow *shadow_of(uint32_t id, int L)
     return s;
 }
 
-/* frame k (0 the oldest) of a stacked input, as pol_hist_stack laid it out */
-void frame_of(const float *in, int L, int k, float out[POL_OBS])
+/* frame k (0 the oldest) of a stacked input, as pol_hist_stack_prog laid it out: per input block, its L frames */
+void frame_of(const pol_prog_t *pg, const float *in, int L, int k, float *out)
 {
-    int o = 0;
-    for (int t = 0; t < 6; ++t) {
-        const int a = TERM[t], n = TERM[t + 1] - a;
+    int o = 0, a = 0;
+    for (int t = 0; t < pg->n; ++t) {
+        const int n = pg->size[t];
         memcpy(out + a, in + o + k * n, sizeof(float) * n);
+        a += n;
         o += n * L;
     }
 }
@@ -83,10 +87,28 @@ extern "C" void mpx_pol_remote_forward(const pol_net_t *net, const float *obs, f
     const mpxp_header_t *h = net->h;
     const int L = pol_history(h);
     const uint32_t id = net_id(h);
-    const size_t n_in = (size_t)POL_OBS * L;
-    float newest[POL_OBS];
+    const pol_prog_t *pg = &net->prog;
+    const int frame = pg->frame;
+    const size_t n_in = (size_t)frame * L;
+    float newest[POL_OBS_MAX];
     int flag = F_PUSH;
     Shadow *sh = nullptr;
+
+    /* A fixture (the self-test: loading a policy, Start, "test") is answered from the file itself, not over the
+     * Bridge: the self-test runs inside a web request, on the Bridge's own thread, and a Bridge.call from there can
+     * freeze the Bridge (Arduino_RouterBridge 0.4: "Do not use Bridge.call() inside provide() functions"). Linux
+     * checks its network against the same fixtures when it loads the file (policy_net.py Net) and does not run one
+     * that misses them. A real step's observation is never a fixture: it goes to Linux below (the infer task). */
+    if (net->fix_obs && net->fix_act) {
+        const size_t ib = sizeof(float) * h->dims[0];
+        for (uint32_t k = 0; k < h->n_fixtures; ++k) {
+            const float *fo = net->fix_obs + (size_t)k * h->dims[0];
+            if (fo == obs || memcmp(fo, obs, ib) == 0) {
+                memcpy(act, net->fix_act + (size_t)k * POL_ACT, sizeof(float) * POL_ACT);
+                return;
+            }
+        }
+    }
 
     /* the robot can run before Linux is up (settings from the MCU's flash):
      * no network to ask yet -> NaN, the runner stops as for a bad output */
@@ -96,18 +118,19 @@ extern "C" void mpx_pol_remote_forward(const pol_net_t *net, const float *obs, f
     }
 
     if (L <= 1) {
-        memcpy(newest, obs, sizeof newest);
+        memcpy(newest, obs, sizeof(float) * frame);
     } else {
         sh = shadow_of(id, L);
-        frame_of(obs, L, L - 1, newest);
+        frame_of(pg, obs, L, L - 1, newest);
         bool all_same = true, follows = sh->valid && sh->len == L;
-        float f[POL_OBS], g[POL_OBS];
+        float f[POL_OBS_MAX], g[POL_OBS_MAX];
+        const size_t fb = sizeof(float) * frame;
         for (int k = 0; k < L && (all_same || follows); ++k) {
-            frame_of(obs, L, k, f);
-            if (all_same && memcmp(f, newest, sizeof f) != 0) all_same = false;
+            frame_of(pg, obs, L, k, f);
+            if (all_same && memcmp(f, newest, fb) != 0) all_same = false;
             if (follows && k < L - 1) {
-                frame_of(sh->in, L, k + 1, g);
-                if (memcmp(f, g, sizeof f) != 0) follows = false;
+                frame_of(pg, sh->in, L, k + 1, g);
+                if (memcmp(f, g, fb) != 0) follows = false;
             }
         }
         flag = follows ? F_PUSH : all_same ? F_RESET : F_FULL;
@@ -126,7 +149,7 @@ extern "C" void mpx_pol_remote_forward(const pol_net_t *net, const float *obs, f
     }
 
     Bin out;
-    const Bin in = flag == F_FULL ? Bin() : floats_bin(newest, POL_OBS);
+    const Bin in = flag == F_FULL ? Bin() : floats_bin(newest, frame);
     const bool ok = Bridge.call("pol_fwd", (int)id, (int)++s_seq, flag, in).result(out);
     if (!ok || out.size() != POL_ACT * sizeof(float)) {
         static uint32_t warned = 0;
