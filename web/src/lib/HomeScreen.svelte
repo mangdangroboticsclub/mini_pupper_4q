@@ -9,19 +9,22 @@
   import AddActionView from "./AddActionView.svelte";
   import AllActions from "./AllActions.svelte";
   import RLWalkPage from "./RLWalkPage.svelte";
-  import PupperIcon from "./PupperIcon.svelte";
+  import { DEFAULT_RL_PINNED, RL_ACTIONS, normalizeRlPins } from "./rlActions.js";
   import ChatView from "./chat/ChatView.svelte";
   import SkillsMarketplace from "./SkillsMarketplace.svelte";
   import SkillsManagement from "./SkillsManagement.svelte";
   import SettingsPage from "./SettingsPage.svelte";
   import WifiSheet from "./WifiSheet.svelte";
-  import { normalizeDeployedSkills, reconcileDeployedSkills, runSkill, skillActionsFromInstalled } from "./skillActions.js";
+  import { isSkillMove, normalizeDeployedSkills, reconcileDeployedSkills, runActionMove, skillActionsFromInstalled } from "./skillActions.js";
+  import { hostAbiFromPayload } from "./skillCompatibility.js";
 
   let { network } = $props();
 
   let activeTab = $state("home");
+  let storeSkillOpen = $state(null);   // { skillId, title } opened from the Skills page; Back returns there
   let showAllActions = $state(false);
-  let rlStart = $state(null);       // "balance" | "stairs": the RL walk page, starting that run
+  let showAllRlActions = $state(false);
+  let rlStart = $state(null);       // an RL_ACTIONS run id: the RL walk page, starting that run
   let showAddAction = $state(false);
   let showActionAssignment = $state(false);
   let showWifi = $state(false);
@@ -32,19 +35,28 @@
   // Shared by Home and Settings; the robot, not this browser, owns the value.
   let controlScheme = $state(null);
   let controlSchemeReady = $state(false);
-  $effect(() => {
+  // A busy robot can drop one request: try again every 2 s (and whenever the
+  // robot comes back online) instead of leaving the pad "unavailable" until a reload.
+  let schemeLoad = 0;
+  function loadControlScheme(load, tries) {
     fetch("/v1/settings/control-scheme", { cache: "no-store" })
       .then(async (r) => {
         if (!r.ok) throw new Error("load failed");
         const j = await r.json();
         if (j?.scheme !== "PS4" && j?.scheme !== "Haris") throw new Error("invalid scheme");
+        if (load !== schemeLoad) return;
         controlScheme = j.scheme;
         controlSchemeReady = true;
       })
       .catch(() => {
-        controlScheme = null;
-        controlSchemeReady = false;
+        if (load !== schemeLoad) return;
+        if (!controlSchemeReady) controlScheme = null;
+        if (tries > 1) setTimeout(() => { if (load === schemeLoad) loadControlScheme(load, tries - 1); }, 2000);
       });
+  }
+  $effect(() => {
+    online;   // load again when the robot is back
+    loadControlScheme(++schemeLoad, 15);
   });
   async function selectControlScheme(scheme) {
     if (!controlSchemeReady || scheme === controlScheme) return;
@@ -71,45 +83,69 @@
     { id: "spin90", label: "Spin 90°", emoji: "🔃", color: "#D97A29", category: "gait" },
     { id: "jump", label: "Jump", emoji: "🤸", color: "#D97A29", category: "gait" },
     { id: "dig", label: "Dig", emoji: "⛏️", color: "#E08A2E", category: "gait" },
-    { id: "backflip_k7_405_l2", label: "Backflip without screen", emoji: "🤸", color: "#117a65", category: "gait" },
-    { id: "backflip_k7_405_l2d3", label: "Backflip safe with screen", short: "Backflip", emoji: "🤸", color: "#D14949", category: "gait" },
+    { id: "backflip2", label: "Backflip safe with screen", short: "Backflip", emoji: "🤸", color: "#D14949", category: "gait" },
+    { id: "sideflip", label: "Side flip", short: "Side flip", emoji: "🤸", color: "#B03A3A", category: "gait" },
   ];
-  // Home's Quick actions: this one row (2026-11-23); the rest are under See all.
-  const HOME_QUICK = ["scratch", "look", "cower", "backflip_k7_405_l2d3"];
-  const homeQuick = HOME_QUICK.map((id) => actions.find((a) => a.id === id)).filter(Boolean);
-  const DEFAULT_PINNED = ["scratch", "look", "cower", "paw", "surrender", "pushup", "spin90", "jump", "dig", "backflip_k7_405_l2", "backflip_k7_405_l2d3"];
+  const DEFAULT_PINNED = ["scratch", "look", "cower", "paw", "surrender", "pushup", "spin90", "jump", "dig", "backflip2", "sideflip"];
 
   // ── Saved in the browser ────────────────────────────────────
   const KEY_ASSIGN = "mpx_action_assignments_v2";   // v2 (2026-11-20): the new move list and button defaults
   const KEY_CUSTOM = "mpx_custom_actions";
   const KEY_PINNED = "mpx_pinned_actions_v2";
+  const KEY_RL_PINNED = "mpx_pinned_rl_actions";
   let actionAssignments = $state({});
   let customActions = $state([]);
   let pinnedActions = $state([]);
+  let pinnedRlActions = $state([]);
   let loaded = false;
 
   $effect(() => {
-    try { const s = localStorage.getItem(KEY_ASSIGN); if (s) actionAssignments = JSON.parse(s); } catch {}
-    try { const s = localStorage.getItem(KEY_CUSTOM); if (s) customActions = JSON.parse(s); } catch {}
+    // Read and fix up into plain local variables, then set the state once at the end: an $effect re-runs whenever
+    // state it READ changes, so reading pinnedActions/actionAssignments here would reload the saved buttons over
+    // every change the user makes.
+    let assign = {}, custom = [], pinned = [...DEFAULT_PINNED], rlPinned = [...DEFAULT_RL_PINNED];
+    try { const s = localStorage.getItem(KEY_ASSIGN); if (s) assign = JSON.parse(s); } catch {}
+    try { const s = localStorage.getItem(KEY_CUSTOM); if (s) custom = JSON.parse(s); } catch {}
+    try { const s = localStorage.getItem(KEY_PINNED); if (s) pinned = JSON.parse(s); } catch {}
+    try { const s = localStorage.getItem(KEY_RL_PINNED); if (s) rlPinned = normalizeRlPins(JSON.parse(s)); } catch {}
+    // 2026-12-09: the "Backflip safe with screen" button runs Backflip 2 (backflip2) instead of backflip_k7_405_l2d3:
+    // buttons and controller assignments saved with the old move get the new one, without duplicates
+    const OLD_FLIP = "backflip_k7_405_l2d3", NEW_FLIP = "backflip2";
     try {
-      const s = localStorage.getItem(KEY_PINNED);
-      pinnedActions = s ? JSON.parse(s) : [...DEFAULT_PINNED];
-    } catch { pinnedActions = [...DEFAULT_PINNED]; }
+      if (Array.isArray(pinned)) pinned = [...new Set(pinned.map((id) => (id === OLD_FLIP ? NEW_FLIP : id)))];
+      for (const [k, v] of Object.entries(assign || {})) {
+        if (v === OLD_FLIP) assign[k] = NEW_FLIP;
+        else if (v && typeof v === "object" && v.id === OLD_FLIP) assign[k] = { ...v, id: NEW_FLIP };
+      }
+    } catch {}
+    try {   // 2026-12-09: pin the new Side flip once on phones that already saved their buttons
+      if (!localStorage.getItem("mpx_pin_sideflip")) {
+        if (Array.isArray(pinned) && !pinned.includes("sideflip")) pinned = [...pinned, "sideflip"];
+        localStorage.setItem("mpx_pin_sideflip", "1");
+      }
+    } catch {}
+    actionAssignments = assign;
+    customActions = custom;
+    pinnedActions = pinned;
+    pinnedRlActions = rlPinned;
     loaded = true;
   });
   $effect(() => {
     const a = JSON.stringify(actionAssignments);
     const c = JSON.stringify(customActions);
     const p = JSON.stringify(pinnedActions);
+    const r = JSON.stringify(pinnedRlActions);
     if (!loaded) return;
     try { localStorage.setItem(KEY_ASSIGN, a); } catch {}
     try { localStorage.setItem(KEY_CUSTOM, c); } catch {}
     try { localStorage.setItem(KEY_PINNED, p); } catch {}
+    try { localStorage.setItem(KEY_RL_PINNED, r); } catch {}
   });
 
   let registrySkills = $state([]);
+  let hostAbiVersion = $state(null);
   let deployedSkills = $state({});
-  const skillActions = $derived(skillActionsFromInstalled(registrySkills, deployedSkills));
+  const skillActions = $derived(skillActionsFromInstalled(registrySkills, deployedSkills, hostAbiVersion));
 
   try {
     const saved = localStorage.getItem("mpx_deployed_skills");
@@ -120,7 +156,9 @@
     try {
       const response = await fetch("/v1/skills/registry", { cache: "no-store" });
       if (response.ok) {
-        registrySkills = (await response.json()).skills || [];
+        const data = await response.json();
+        hostAbiVersion = hostAbiFromPayload(data) ?? hostAbiVersion;
+        registrySkills = data.skills || [];
         // Do not resurrect deleted skills from stale browser-only metadata.
         deployedSkills = reconcileDeployedSkills(deployedSkills, registrySkills);
         try { localStorage.setItem("mpx_deployed_skills", JSON.stringify(deployedSkills)); } catch {}
@@ -135,9 +173,19 @@
     ...customActions.map((c) => ({ ...c, category: c.category || "custom" })),
   ]);
   const pinnedObjects = $derived(pinnedActions.map((id) => allActions.find((a) => a.id === id)).filter(Boolean));
+  const pinnedRlObjects = $derived(pinnedRlActions.map((id) => RL_ACTIONS.find((a) => a.id === id)).filter(Boolean));
 
   function togglePin(id) {
     pinnedActions = pinnedActions.includes(id) ? pinnedActions.filter((x) => x !== id) : [...pinnedActions, id];
+  }
+
+  function toggleRlPin(id) {
+    pinnedRlActions = pinnedRlActions.includes(id) ? pinnedRlActions.filter((x) => x !== id) : [...pinnedRlActions, id];
+  }
+
+  function runRlActionById(id) {
+    const action = RL_ACTIONS.find((a) => a.id === id);
+    if (action && online) rlStart = action.run;
   }
 
   let flash = $state(null);
@@ -152,11 +200,11 @@
 
   async function runAction(action) {
     if (!action) return;
-    if (action.category !== "skill") return sendGait(action.id);
+    if (!isSkillMove(action)) return sendGait(action.id);
     flash = action.id;
     setTimeout(() => { if (flash === action.id) flash = null; }, 700);
     try {
-      await runSkill(action.runName);
+      await runActionMove(action);   // installed skill, or a move added from a file
     } catch (error) {
       showActionError(error.message || "Couldn't start skill");
     }
@@ -212,7 +260,7 @@
     return () => mq.removeEventListener("change", sync);
   });
 
-  const showWide = $derived(!desktop && activeTab === "home" && !showAllActions && !showAddAction && !showActionAssignment && (wideMode || phoneSideways));
+  const showWide = $derived(!desktop && activeTab === "home" && !showAllActions && !showAllRlActions && !showAddAction && !showActionAssignment && (wideMode || phoneSideways));
   const rotated = $derived(showWide && viewportPortrait);
 
   async function enterWide() {
@@ -248,7 +296,9 @@
   ];
   function selectTab(id) {
     activeTab = id;
+    storeSkillOpen = null;
     showAllActions = false;
+    showAllRlActions = false;
     showAddAction = false;
     showActionAssignment = false;
   }
@@ -277,10 +327,27 @@
         <ActionAssignment
           assignments={actionAssignments}
           {customActions}
+          skills={skillActions}
           onAddAction={() => (showAddAction = true)}
           onDeleteAction={(id) => { customActions = customActions.filter((c) => c.id !== id); pinnedActions = pinnedActions.filter((x) => x !== id); }}
           onSave={(updated) => (actionAssignments = updated)}
           onBack={() => (showActionAssignment = false)}
+        />
+      {:else if showAllRlActions}
+        <AllActions
+          actions={RL_ACTIONS}
+          pinned={pinnedRlActions}
+          title="RL actions"
+          builtInTitle="Available"
+          itemName="RL action"
+          pinTarget="RL actions"
+          runVerb="Start"
+          searchPlaceholder="Search RL actions"
+          hint="Tap an RL action to start it. The pin puts it in RL actions on Home."
+          disabled={!online}
+          onRun={runRlActionById}
+          onTogglePin={toggleRlPin}
+          onBack={() => (showAllRlActions = false)}
         />
       {:else if rlStart}
         <RLWalkPage autostart={rlStart} onBack={() => (rlStart = null)} />
@@ -340,7 +407,7 @@
                   onEdit={() => (showActionAssignment = true)}
                 />
               {:else if controlScheme === "PS4"}
-                <Ps4Controller wide={desktop} {online} />
+                <Ps4Controller wide={desktop} {online} assignments={actionAssignments} catalog={allActions} onEdit={() => (showActionAssignment = true)} />
               {:else}
                 <p class="controller-pending">Controller unavailable — reconnect to the robot.</p>
               {/if}
@@ -354,7 +421,7 @@
                 <button type="button" class="see-all" onclick={() => (showAllActions = true)}>See all</button>
               </div>
               <ul class="quick-grid">
-                {#each homeQuick as a (a.id)}
+                {#each pinnedObjects as a (a.id)}
                   <li>
                     <button type="button" class="qa" class:hit={flash === a.id} onclick={() => runAction(a)} aria-label="Run {a.label}">
                       <span class="qa-ico"><ActionIcon id={a.id} emoji={a.emoji} /></span>
@@ -369,20 +436,17 @@
             <section class="quick rl" aria-labelledby="rl-title">
               <div class="quick-head">
                 <h2 id="rl-title">RL actions</h2>
+                <button type="button" class="see-all" onclick={() => (showAllRlActions = true)}>See all</button>
               </div>
               <ul class="quick-grid rl-grid">
-                <li>
-                  <button type="button" class="qa" disabled={!online} onclick={() => (rlStart = "balance")} aria-label="Balance and get up">
-                    <span class="qa-ico"><PupperIcon pose="rl_balance" /></span>
-                    <span class="qa-lbl">Balance + get up</span>
-                  </button>
-                </li>
-                <li>
-                  <button type="button" class="qa" disabled={!online} onclick={() => (rlStart = "stairs")} aria-label="Stairs">
-                    <span class="qa-ico"><PupperIcon pose="rl_stairs" /></span>
-                    <span class="qa-lbl">Stairs</span>
-                  </button>
-                </li>
+                {#each pinnedRlObjects as a (a.id)}
+                  <li>
+                    <button type="button" class="qa" disabled={!online} onclick={() => (rlStart = a.run)} aria-label="Start {a.label}">
+                      <span class="qa-ico"><ActionIcon id={a.id} emoji={a.emoji} /></span>
+                      <span class="qa-lbl">{a.short || a.label}</span>
+                    </button>
+                  </li>
+                {/each}
               </ul>
             </section>
           </div>
@@ -394,16 +458,17 @@
         {online}
         pinned={pinnedActions}
         onTogglePin={togglePin}
-        onRegistryChange={(entries) => (registrySkills = entries)}
+        onRegistryChange={(entries, abiVersion = null) => { registrySkills = entries; if (abiVersion !== null) hostAbiVersion = abiVersion; }}
         onDeployedChange={(deployed) => (deployedSkills = deployed)}
-        onNavigate={(to) => { if (to === "store") activeTab = "store"; }}
+        onNavigate={(to, target) => { if (to === "store") { storeSkillOpen = target || null; activeTab = "store"; } }}
       />
     {:else if activeTab === "store"}
       <SkillsMarketplace
         embedded
+        openSkill={storeSkillOpen}
         {deployedSkills}
         onDeployedChange={(deployed) => (deployedSkills = deployed)}
-        onNavigate={(to) => { if (to === "skills") activeTab = "skills"; }}
+        onNavigate={(to) => { if (to === "skills") { storeSkillOpen = null; activeTab = "skills"; } }}
       />
     {:else if activeTab === "chat"}
       <div class="chat-tab">
@@ -443,7 +508,7 @@
             onExitWide={exitWide}
           />
         {:else if controlScheme === "PS4"}
-          <Ps4Controller wide {rotated} {online} onExitWide={exitWide} />
+          <Ps4Controller wide {rotated} {online} assignments={actionAssignments} catalog={allActions} onEdit={() => { exitWide(); showActionAssignment = true; }} onExitWide={exitWide} />
         {:else}
           <p class="controller-pending">Controller unavailable — reconnect to the robot.</p>
         {/if}

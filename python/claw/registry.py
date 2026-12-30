@@ -198,4 +198,5 @@ class Registry:
     def to_json(self):
         keys = ("slug", "file", "title", "version", "description", "keywords", "abi", "provides_gait",
                 "autorun", "behaviour", "valid", "error", "on")
-        return {"skills": [{k: e[k] for k in keys} for e in self.all()]}
+        from claw.sandbox import ABI_VERSION
+        return {"abi_version": ABI_VERSION, "skills": [{k: e[k] for k in keys} for e in self.all()]}

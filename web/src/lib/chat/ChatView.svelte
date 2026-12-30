@@ -11,8 +11,12 @@
   import ChatSidebar from "./ChatSidebar.svelte";
   import ChatMessage from "./ChatMessage.svelte";
   import AgentActivity from "./AgentActivity.svelte";
+  import SubagentCard from "./SubagentCard.svelte";
+  import SubagentModal from "./SubagentModal.svelte";
+  import { applySubagentEvent, finishSubagentReporting } from "./subagentProgress.js";
   import EmptyChat from "./EmptyChat.svelte";
   import VoicePanel from "./VoicePanel.svelte";
+  import { appendVoiceMicSample } from "./voiceMicDebug.js";
   import {
     saveConversation,
     getConversation,
@@ -70,8 +74,13 @@
   let voiceWakeBusy = $state(false);
   let voiceWakeError = $state("");
   let showVoicePanel = $state(false);
-  /* MCP ASR/TTS is deliberately ephemeral: this array is the only copy. */
+  let selectedAgentId = $state(null);
+  let selectedAgent = $derived(messages.find((message) =>
+    message.role === "subagent" && message.agentId === selectedAgentId));
+  /* MCP ASR/TTS and mic diagnostics are deliberately ephemeral: these arrays
+     are the only copies and are never persisted with a conversation. */
   let liveVoiceMessages = $state([]);
+  let voiceMicSamples = $state([]);
   let liveVoiceSeq = 0;
   let voiceWakeMode = $derived(
     messages.length === 0 && !inputText.trim() && !sending && !conversationArchived,
@@ -286,6 +295,7 @@
     conversationArchived = !!convo.archived;
     markConversationRead(convo.id);
     voiceWakeError = "";
+    selectedAgentId = null;
     sending = false;
     if (window.innerWidth < 768) showSidebar = false;
     sendSessionReset(sessionId);
@@ -299,6 +309,7 @@
     pendingActions = [];
     conversationArchived = false;
     voiceWakeError = "";
+    selectedAgentId = null;
     sending = false;
     brain = nextBrain;
     if (brain === BRAINS.LOCAL && !localBrainAvailable) brain = BRAINS.CLOUD;
@@ -465,6 +476,10 @@
   }
 
   function handleMessage(data) {
+    if (data.type === "voice_mic") {
+      voiceMicSamples = appendVoiceMicSample(voiceMicSamples, data);
+      return;
+    }
     if (data.type === "voice_tool") {
       appendVoiceTool(data);
       return;
@@ -484,6 +499,11 @@
     // to that old session. The firmware normally filters by socket binding,
     // but this client-side guard also covers queued frames and older firmware.
     if (data.session_id && data.session_id !== sessionId) return;
+
+    if (data.type === "subagent") {
+      messages = applySubagentEvent(messages, data);
+      return;
+    }
 
     // ── Chunked chat_reply reassembly (array-based like original) ──
     if (data.type === "chat_reply_chunk") {
@@ -613,6 +633,7 @@
         sending = false;
         return;
       }
+      messages = finishSubagentReporting(messages);
       // Mark the most recent user message as completed
       const lastIdx = lastUserIdx();
       if (lastIdx >= 0) {
@@ -667,6 +688,7 @@
     openVoicePanel();
     if (!["idle", "ended", "cleared"].includes(voiceState)) return;
     liveVoiceMessages = [];
+    voiceMicSamples = [];
     voiceWakeBusy = true;
     voiceWakeError = "";
     voiceState = "starting";
@@ -909,13 +931,17 @@
                   <span>{formatDateLabel(msg)}</span>
                 </div>
               {/if}
-              <ChatMessage
-                {msg}
-                isFirst={i === 0}
-                isLastInGroup={i === messages.length - 1 || messages[i + 1]?.role !== msg.role}
-                busy={i === messages.length - 1}
-                {respondPermission}
-              />
+              {#if msg.role === "subagent"}
+                <SubagentCard agent={msg} onclick={() => (selectedAgentId = msg.agentId)} />
+              {:else}
+                <ChatMessage
+                  {msg}
+                  isFirst={i === 0}
+                  isLastInGroup={i === messages.length - 1 || messages[i + 1]?.role !== msg.role}
+                  busy={i === messages.length - 1}
+                  {respondPermission}
+                />
+              {/if}
             {/if}
           {/each}
 
@@ -978,6 +1004,7 @@
   {#if showVoicePanel}
     <VoicePanel
       messages={liveVoiceMessages}
+      micSamples={voiceMicSamples}
       {voiceState}
       busy={voiceWakeBusy}
       error={voiceWakeError}
@@ -985,6 +1012,10 @@
       onStop={endVoiceSession}
       onClose={closeVoicePanel}
     />
+  {/if}
+
+  {#if selectedAgent}
+    <SubagentModal agent={selectedAgent} onClose={() => (selectedAgentId = null)} />
   {/if}
 </div>
 

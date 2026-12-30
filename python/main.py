@@ -132,7 +132,7 @@ def _claw(app):
         ctx = claw.setup(app, settings, identity_manager, cloud_chat, log, BASE,
                          busy=lambda: "an RL skill is running" if policy_net.running() else None,
                          voice_getter=lambda: VOICE[0] if VOICE else None,
-                         policies=policies, link=link)
+                         policies=policies, link=link, rl_running=policy_net.running)
         esp_api.GAIT_INTERCEPT.append(claw.api.gait_intercept(ctx))
         esp_api.POLICY_UPLOAD.append(ctx.rl.upload)                 # mpx rl upload, the Store's RL skills
         esp_api.POLICY_ACTIONS["custom_remove"] = lambda body: ctx.rl.remove()

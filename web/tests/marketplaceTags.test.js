@@ -3,10 +3,22 @@ import test from "node:test";
 import {
   deriveTagFacets,
   normalizeTagFacets,
+  skillCardTags,
   skillHasTag,
   skillTags,
   tagFacetsForSkills,
+  tagLabel,
 } from "../src/lib/marketplaceTags.js";
+
+test("skill card tag line formats labels and falls back cleanly", () => {
+  assert.equal(tagLabel("back_flip-spin"), "Back Flip Spin");
+  assert.equal(
+    skillCardTags({ tags: ["robot", "movement_skills", "ROBOT"] }, "Move skill"),
+    "Robot, Movement Skills",
+  );
+  assert.equal(skillCardTags({ tags: [" ", null] }, "Move skill · Robot"), "Move skill · Robot");
+  assert.equal(skillCardTags(null), "");
+});
 
 test("skill tags are trimmed and de-duplicated case-insensitively", () => {
   assert.deepEqual(skillTags({ tags: [" Dance ", "dance", "gaits", "", null, 2] }), ["Dance", "gaits"]);

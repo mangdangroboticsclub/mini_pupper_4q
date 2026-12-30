@@ -101,6 +101,10 @@ body {
   height: 100svh;       /* fallback for older browsers */  
   height: 100dvh;       /* dynamic viewport height — excludes browser chrome */
   overflow: hidden;     /* no page-level scrolling — all scrolling is internal */
+  /* iPhone Safari enlarges text by itself in landscape unless told not to, so the landscape controller and pages
+     looked bigger and wrapped differently than on Android. 100%: the sizes in this CSS, on every phone. */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
@@ -116,6 +120,15 @@ body {
     sans-serif;
   background-color: #FFFFFF;
   color: #111111;
+}
+
+/* iPhone Safari zooms the whole page in when a text field under 16px is tapped, and stays zoomed, so the app
+   looked cut off or larger than on Android afterwards. Only iOS Safari has -webkit-touch-callout, so Android keeps
+   the designed sizes. */
+@supports (-webkit-touch-callout: none) {
+  input, textarea, select {
+    font-size: max(16px, 1em) !important;
+  }
 }
 
 /* ── Selection ──────────────────────────────────────────────── */

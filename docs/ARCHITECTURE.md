@@ -112,7 +112,7 @@ compiles unchanged.
 | On-demand packages | `pylibs.py` | installs vosk / onnxruntime into `.pylibs/` when first needed |
 | Voice and sounds | `voice.py`, `web/src/unoq/voice_ui.js` | headset sounds, voice commands (Vosk), Hold to talk |
 | Board setup | `tools/setup_board.sh`, `tools/mpx_start.sh`, `tools/mpx_wifi.py` | a new board in one command, `--check`; start at power-on; Wi-Fi |
-| Web frontend | `web/` (Svelte 5 + Vite, `pwa-claw` source + 4Q changes in `src/`), `web/src/unoq/` | browser app; built to `web/dist/` on a PC (`cd web && npm ci && npm run build`). `web/src/unoq/` holds the UNO Q cards/windows (`camera_ui.js`, `voice_ui.js`, `home_ui.js`, `skills_ui.js`, `qwiic_ui.js`), bundled into `m.js` |
+| Web frontend | `web/` (Svelte 5 + Vite, `pwa-claw` `a2eb0eb` + 4Q changes in `src/`), `web/src/unoq/` | browser app; built to `web/dist/` on a PC (`cd web && npm ci && npm run build`). `web/src/unoq/` holds the UNO Q cards/windows (`camera_ui.js`, `voice_ui.js`, `home_ui.js`, `skills_ui.js`, `qwiic_ui.js`), bundled into `m.js` |
 | Headset | `tools/setup_bt_audio.sh`, `tools/mpx_bt_reconnect.sh`, `tools/mpx-bt.service` | Bluetooth audio setup, pairing, reconnect |
 | Qwiic | `qwiic.py`, `web/src/unoq/qwiic_ui.js` (MCU: `qwiic.cpp`) | the Qwiic connector: Modulino LED Matrix, Buzzer, Distance (`mpx_wall_vx`: the walks' forward speed before a wall), the Settings card |
 | Cloud identity | `identity.py`, `certs/` | the robot's ID from the MCU's hardware UID, enrollment, `/v1/gateway/config` |
@@ -169,5 +169,10 @@ The web frontend is a Svelte app in `web/` (from `pwa-claw`). To pull newer `pwa
 `RLSkillSheet.svelte`, `POLICY_LABEL` in `RLWalkPage.svelte`, the move retry in `Controller.svelte`,
 and `import "./unoq/index.js"` in `src/main.js`). Build on the PC with `cd web && npm ci && npm run build`:
 it writes `web/dist/`, which is committed and copied to the board by `setup_board.sh` — the board needs
-no Node. Do not edit `web/dist/` by hand.
+no Node. Do not edit `web/dist/` by hand. Current base: `pwa-claw` at `a2eb0eb` (ESP `firmware-dev` tip, merged 3-way from `415600e`).
+
+4Q adaptations for the merged PWA (`a2eb0eb`):
+- `/v1/skills/registry` reports `abi_version` (9, `claw/sandbox.py` `ABI_VERSION`), so `skillCompatibility.js` runs ABI <= 9 skills and gates ABI 10 skills with a clear message. `skills.status()` (`/v1/skills/status`) reports `infinite_skill_running` (running `behaviour` skill) and `rl_policy_running` (`policy_net.running`) for `GlobalStopFab.svelte` + `stopActions.js`.
+- `/v1/policy/store_install` is not served (404): `rlStore.js` falls back to browser download through `/v1/marketplace/skills/{id}/versions/{v}/artifact`, pure-JS SHA-256 check (`sha256.js`, works on plain HTTP), and `/v1/policy/upload` (`claw/rl_upload.py`).
+- `/v1/voice` (custom ESP voice gateway) stays 404: `AISettings.svelte` hides that card by design (`/v1/voice/status` etc. from `voice.py` are unaffected).
 

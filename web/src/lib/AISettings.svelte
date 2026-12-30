@@ -76,6 +76,9 @@
   let error = $state("");
   let warning = $state("");
   let restarting = $state(false);
+  let intentCacheSupported = $state(false);
+  let intentCache = $state(true);
+  let savedIntentCache = $state(true);
 
   // /v1/voice (mpx-dog only). null = the robot does not have it.
   let voice = $state(null);
@@ -84,7 +87,12 @@
   let musicPick = $state("jazz");
   let musicCustom = $state("");
   let volumeDraft = $state(null);          // slider value while dragging
+  let gatewayInput = $state("");
+  let gatewayDirty = $state(false);        // keep polling from overwriting edits
   let voiceTimer = null;
+
+  let customGateway = $derived(!!(voice && voice.custom_gateway));
+  let activeGatewayUrl = $derived(voice ? (voice.gateway_url || voice.gateway || "") : "");
 
   // mpx-dog's "own" is narrower than mpv2-claw's for now: the key serves the
   // chat page's "Pupper" brain, voice still goes through MangDang.
@@ -102,7 +110,8 @@
     (mode !== "own" || (baseUrl.trim().startsWith("http") && model.trim() && (apiKey.trim() || keySet)))
   );
   // Re-saving "own" is allowed (a new key or model); the other two only on a change.
-  let changed = $derived(mode !== savedMode || mode === "own");
+  let changed = $derived(mode !== savedMode || mode === "own" ||
+    (intentCacheSupported && intentCache !== savedIntentCache));
   let providerHost = $derived.by(() => {
     try { return new URL(baseUrl).host || "your provider"; } catch { return "your provider"; }
   });
@@ -111,7 +120,7 @@
   let voiceLine = $derived.by(() => {
     if (!voice) return "";
     if (voice.pi_in_control) return "Paused while the Raspberry Pi is in control.";
-    if (voice.talking) return "Talking to MangDang…";
+    if (voice.talking) return customGateway ? "Talking to custom gateway…" : "Talking to MangDang…";
     if (voice.playing_reply) return "Pupper is answering.";
     if (voice.hands_free === "ready" || voice.hands_free === "listening") {
       return "WAKE starts/stops chat; the mic button starts chat.";
@@ -135,6 +144,8 @@
       const d = await r.json();
       offered = Array.isArray(d.modes) && d.modes.length ? d.modes : null;
       agentInfo = d.agent && typeof d.agent === "object" ? d.agent : null;
+      intentCacheSupported = typeof d.intent_cache === "boolean";
+      if (intentCacheSupported) intentCache = savedIntentCache = d.intent_cache;
       mode = savedMode = d.mode || "mangdang";
       runningMode = d.running_mode || savedMode;
       const own = d.own || {};
@@ -159,17 +170,24 @@
   async function loadVoice() {
     try {
       const r = await fetch("/v1/voice", { cache: "no-store" });
-      if (!r.ok) { voice = null; return; }
+      if (!r.ok) {
+        voice = null;
+        if (!gatewayDirty) gatewayInput = "";
+        return;
+      }
       const d = await r.json();
       voice = d && d.available ? d : null;
+      if (!gatewayDirty) gatewayInput = activeGatewayUrl;
     } catch {
       voice = null;
+      if (!gatewayDirty) gatewayInput = "";
     }
   }
 
   async function postVoice(body) {
     voiceError = "";
     voiceBusy = true;
+    let ok = false;
     try {
       const r = await fetch("/v1/voice", {
         method: "POST",
@@ -179,10 +197,36 @@
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error || "HTTP " + r.status);
       if (d && d.available !== undefined) voice = d.available ? d : null;
+      ok = true;
     } catch (e) {
       voiceError = e.message || "The robot did not accept that.";
+      /* A failed switch can still have saved the selection; refresh status
+       * without touching the gateway URL the user typed. */
+      await loadVoice();
     }
     voiceBusy = false;
+    return ok;
+  }
+
+  async function useCustomGateway() {
+    const url = gatewayInput.trim();
+    if (!/^https?:\/\/[^/?#\s]+/.test(url) || /\s/.test(url) || url.length >= 192) {
+      voiceError = "Enter an http:// or https:// gateway OTA URL under 192 characters.";
+      return;
+    }
+    const ok = await postVoice({ gateway_url: url });
+    if (ok) {
+      gatewayDirty = false;
+      gatewayInput = activeGatewayUrl || url;
+    }
+  }
+
+  async function resetGateway() {
+    const ok = await postVoice({ gateway_reset: true });
+    if (ok) {
+      gatewayDirty = false;
+      gatewayInput = activeGatewayUrl;
+    }
   }
 
   function commitVolume() {
@@ -211,6 +255,7 @@
     warning = "";
     saving = true;
     const body = { mode };
+    if (intentCacheSupported) body.intent_cache = intentCache;
     if (mode === "own") {
       Object.assign(body, {
         backend: preset.backend,
@@ -241,6 +286,8 @@
       }
     } catch (e) {
       error = e.message || "Could not save.";
+      /* Independent settings may have committed before another write failed. */
+      await load();
     }
     saving = false;
   }
@@ -341,6 +388,17 @@
         </section>
       {/if}
 
+      {#if intentCacheSupported}
+        <h2 class="section">Learned actions</h2>
+        <section class="voice">
+          <label class="cache-toggle">
+            <input type="checkbox" bind:checked={intentCache} />
+            <span><b>Intent cache</b><small>Learn your phrasing for successful motions and WASM skills, then reuse the exact action.</small></span>
+          </label>
+          <p class="note">Edit or clear learned phrases in Files → agent → intent_cache.json. Disabling stops both learning and lookup; the file stays on the robot.</p>
+        </section>
+      {/if}
+
       {#if runningMode !== savedMode}
         <p class="note">Saved as “{savedMode}”, still running “{runningMode}” until the robot restarts.</p>
       {/if}
@@ -362,7 +420,7 @@
           <p class="voice-line">{voiceLine}</p>
           <dl class="facts">
             <dt>Link</dt><dd>{voice.link}</dd>
-            <dt>Gateway</dt><dd>{voice.provisioned ? "Paired" : "Not paired yet (pairs on first voice turn)"}</dd>
+            <dt>Gateway</dt><dd>{customGateway ? "Custom" : "MangDang"} — {voice.provisioned ? "Paired" : "Not paired yet (pairs on first voice turn)"} · {activeGatewayUrl}</dd>
             <dt>Microphone</dt><dd>{voice.mic ? (voice.afe?.ready ? "Ready" : "Starting…") : "Not detected"}</dd>
             <dt>Speaker</dt><dd>{voice.speaker ? "Ready" : "Not detected"}</dd>
           </dl>
@@ -397,10 +455,27 @@
             </button>
             {#if !voice.provisioned}
               <button class="pill" type="button" disabled={voiceBusy}
-                      onclick={() => postVoice({ provision: true })}>Pair with MangDang now</button>
+                      onclick={() => postVoice({ provision: true })}>{customGateway ? "Pair with custom gateway now" : "Pair with MangDang now"}</button>
             {/if}
           </div>
 
+          <label class="field">
+            <span>Custom gateway OTA URL</span>
+            <input type="url" value={gatewayInput} disabled={voiceBusy}
+                   oninput={(e) => { gatewayInput = e.currentTarget.value; gatewayDirty = true; }}
+                   placeholder={voice.default_gateway_url || "https://…"} autocomplete="off" spellcheck="false" />
+          </label>
+          <div class="row">
+            <button class="pill dark" type="button" disabled={voiceBusy} onclick={useCustomGateway}>Use custom gateway</button>
+            <button class="pill" type="button" disabled={voiceBusy} onclick={resetGateway}>Reset to MangDang</button>
+          </div>
+          <p class="note">
+            {customGateway
+              ? "Using the custom gateway. Voice stays on it until you reset — it never falls back to MangDang automatically."
+              : `Using MangDang's default gateway (${voice.default_gateway_url || "built in"}). Custom switches never happen automatically.`}
+          </p>
+
+          {#if voice.music?.available !== false}
           <div class="music">
             <span class="field-label">Music {voice.music?.active ? `— playing ${voice.music.title || "…"}` : ""}</span>
             <div class="row">
@@ -418,6 +493,7 @@
             </div>
             <p class="note">Press WAKE or tap the mic, then ask for music. Playback resumes after the command.</p>
           </div>
+          {/if}
 
           {#if voiceError}<p class="note bad">{voiceError}</p>{/if}
         </section>
@@ -473,12 +549,16 @@
     padding: 16px; border-radius: 22px; background: #fff; border: 1px solid var(--line);
   }
   .voice-line { font-size: 15px; font-weight: 700; }
+  .cache-toggle { display: flex; align-items: flex-start; gap: 12px; cursor: pointer; }
+  .cache-toggle input { flex: none; width: 22px; height: 22px; margin: 0; accent-color: var(--ink); }
+  .cache-toggle span { display: flex; flex-direction: column; gap: 4px; }
+  .cache-toggle small { color: var(--sub); font-size: 13px; line-height: 1.45; }
   .facts {
     display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; margin: 0;
     background: var(--ground); border-radius: 14px; padding: 10px 12px; font-size: 13px;
   }
   .facts dt { font-size: 11px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--sub); align-self: center; }
-  .facts dd { margin: 0; }
+  .facts dd { margin: 0; overflow-wrap: anywhere; }
   .field { display: flex; flex-direction: column; gap: 6px; }
   .field > span, .field-label { font-size: 11px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--sub); padding: 0 4px; }
   .field em { font-style: normal; font-weight: 700; color: var(--ink); margin-left: 6px; letter-spacing: 0; }

@@ -499,3 +499,31 @@ def test_gemini_thought_signature_is_sent_back(tmp_path, emu):
     tool = next(m for m in sent if m["role"] == "tool")
     assert tool["tool_call_id"] == "fc1"
     assert posted[-1]["text"] == "Hello!"
+
+
+# ── Global Stop status flags and host ABI reporting (PWA GlobalStopFab / skillCompatibility) ──
+def test_global_stop_status_flags_and_abi_version(tmp_path, emu, wasm):
+    from types import SimpleNamespace
+    from claw.sandbox import ABI_VERSION
+    app, ctx = make_app(tmp_path, emu)
+    ctx.fs.write("/spinner.wasm", wasm["b"])
+    ctx.registry.rescan()
+    c = TestClient(app)
+
+    reg = c.get("/v1/skills/registry").json()
+    assert reg["abi_version"] == ABI_VERSION and reg["skills"]
+    assert ctx.registry.by_file("/spinner.wasm")["behaviour"] is True
+
+    st = c.get("/v1/skills/status").json()
+    assert st["running"] is False and st["infinite_skill_running"] is False and st["rl_policy_running"] is False
+
+    ctx.skills.rl_running = lambda: True
+    st = c.get("/v1/skills/status").json()
+    assert st["rl_policy_running"] is True and st["infinite_skill_running"] is False
+    ctx.skills.rl_running = lambda: False
+
+    ctx.skills._run = SimpleNamespace(name="spinner", infinite=True)
+    st = c.get("/v1/skills/status").json()
+    assert st["running"] is True and st["infinite_skill_running"] is True and st["rl_policy_running"] is False
+    ctx.skills._run = None
+    assert c.get("/v1/skills/status").json()["infinite_skill_running"] is False

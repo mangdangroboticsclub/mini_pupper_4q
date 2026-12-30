@@ -1,5 +1,6 @@
 <script>
   import { colors } from "./colors.js";
+  import { isSkillMove, runActionMove } from "./skillActions.js";
 
   /**
    * Controller — the yellow gamepad on Home.
@@ -150,7 +151,7 @@
     // motionCommands: slow responses would otherwise backlog stale poses and
     // delay a later gait stop or roll-neutral command.
     lookSending = true;
-    fetch(`/v1/robot/look?yaw=${yaw}&pitch=${pitch}`, { cache: "no-store" })
+    fetch(`/v1/robot/look?yaw=${yaw}&pitch=${pitch}`, { method: "POST", cache: "no-store" })
       .then((r) => { if (r.status === 404) lookPadOk = false; })
       .catch(() => {})
       .finally(() => {
@@ -314,6 +315,14 @@
 
   function gaitFor(id) { return assignments[id] || BUTTON_GAITS[id]; }
 
+  // A move button may hold an installed skill or a move added from a file:
+  // those run through /v1/skills/run or /v1/lua/run, never /v1/robot/gait.
+  function skillMoveFor(id) {
+    if (!SLOTS.some((s) => s.id === id)) return null;
+    const move = catalog.find((a) => a.id === gaitFor(id));
+    return isSkillMove(move) ? move : null;
+  }
+
   // Which gaits keep running until stopped. One-shot moves end by themselves,
   // so releasing the button must not abort them with "none".
   const ONE_SHOT_GAITS = new Set([
@@ -384,7 +393,7 @@
     rollPending++;
     return (async () => {
       await joyInFlight; // finish the last walking packet before taking over
-      await queueMotionCommand(`/v1/robot/attitude?roll=${roll}&speed_dps=60`, { cache: "no-store" });
+      await queueMotionCommand(`/v1/robot/attitude?roll=${roll}&speed_dps=60`, { method: "POST", cache: "no-store" });
     })().finally(() => { rollPending--; });
   }
 
@@ -407,9 +416,14 @@
       if (navigator.vibrate) { try { navigator.vibrate(8); } catch {} }
       return;
     }
-    const gait = gaitFor(id);
-    if (gait) {
+    const skillMove = skillMoveFor(id);
+    const gait = skillMove ? null : gaitFor(id);
+    if (skillMove) {
+      runActionMove(skillMove).catch((e) => { lastLabel = e?.message || "Couldn't start"; });
+    } else if (gait) {
       sendGait(gait);
+    }
+    if (skillMove || gait) {
       const slot = SLOTS.find((s) => s.id === id);
       if (slot) lastLabel = slotAction(slot).label;
     }
@@ -424,7 +438,7 @@
       sendBodyRoll(pressed.has(other) ? BODY_ROLL[other] : 0);
       return;
     }
-    const gait = gaitFor(id);
+    const gait = skillMoveFor(id) ? null : gaitFor(id);   // a skill ends by itself
     if (gait && isContinuous(gait)) sendGait("none");
     if (SLOTS.some((s) => s.id === id)) setTimeout(() => { if (!SLOTS.some((s) => pressed.has(s.id))) lastLabel = ""; }, 900);
   }

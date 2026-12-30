@@ -2,6 +2,7 @@
   import { untrack } from "svelte";
   import { colors } from "./lib/colors.js";
   import LockScreen from "./lib/LockScreen.svelte";
+  import GlobalStopFab from "./lib/GlobalStopFab.svelte";
   import PermissionCard from "./lib/PermissionCard.svelte";
   import { recordSuccessfulConnection, shouldShowWelcome } from "./lib/welcomeGate.js";
 
@@ -237,6 +238,7 @@
 </script>
 
 <LockScreen {network} {showWelcome} />
+<GlobalStopFab online={network.online} />
 
 <!-- ═══ Global Permission Modal Overlay ═══ -->
 {#if pendingActions.length > 0}

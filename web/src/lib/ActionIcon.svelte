@@ -72,13 +72,18 @@
     longjump: "🦘",
     farjump: "🚀",
     backflip: "🤸",
-    backflip_k7_405_l2: "🤸",
     backflip_k7_405_l2d3: "🤸",
+    backflip2: "🤸",
+    sideflip: "🤸",
   };
 
   const displayEmoji = $derived(emoji || builtinEmojis[id] || "⚙️");
+
+  // Moves still being tuned: their icon carries a small "BETA" tag
+  const BETA = new Set(["sideflip"]);
 </script>
 
+<span class="action-icon">
 {#if hasPupper(id)}
   <!-- the app's own moves (ids with a drawing): the Mini Pupper 4 itself in that pose, even though their catalogue
        entry carries an emoji too; custom actions have their own ids and keep their emoji -->
@@ -86,8 +91,18 @@
 {:else}
   <span class="action-emoji" role="img" aria-label={id}>{displayEmoji}</span>
 {/if}
+{#if BETA.has(id)}<span class="beta" aria-label="beta">BETA</span>{/if}
+</span>
 
 <style>
+  .action-icon { position: relative; display: inline-flex; align-items: center; justify-content: center; line-height: 1; }
+  .beta {
+    position: absolute; top: 3px; right: -20px;
+    padding: 1px 3px; border-radius: 4px;
+    background: #E8590C; color: #fff;
+    font-size: 7px; font-weight: 800; letter-spacing: 0.04em; line-height: 1.2;
+    pointer-events: none;
+  }
   .action-pupper { display: inline-flex; align-items: center; justify-content: center; line-height: 1; }
   .action-emoji {
     font-size: 1.8rem;

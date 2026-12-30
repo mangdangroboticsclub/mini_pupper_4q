@@ -15,6 +15,16 @@ export function skillTags(skill) {
   return tags;
 }
 
+export function tagLabel(tag) {
+  return String(tag || "").replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+/** Comma-separated tag labels for a skill card, falling back to the type line. */
+export function skillCardTags(skill, fallback = "") {
+  const labels = skillTags(skill).map(tagLabel);
+  return labels.length ? labels.join(", ") : fallback;
+}
+
 /**
  * Validate gateway facets without changing their promoted-first order.
  * A malformed response returns null so the Store can use its local fallback.

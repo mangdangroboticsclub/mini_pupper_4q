@@ -79,6 +79,7 @@ class _Run:
         self.stop_requested = False
         self.tick_period = 0
         self.tick_stop = False
+        self.infinite = False
         self.control = CTRL_NONE
         self.locked = False
         self.start = time.monotonic()
@@ -131,7 +132,7 @@ class _Run:
 class SkillRunner:
     """POST /v1/skills/run and friends: one skill at a time."""
 
-    def __init__(self, fs, registry, mcu_call, perms, log=None, busy=None, audio_play=None):
+    def __init__(self, fs, registry, mcu_call, perms, log=None, busy=None, audio_play=None, rl_running=None):
         """mcu_call(bytes) -> bytes is Bridge.call("mp_sk", ...); busy() -> reason or None (an RL
         run); audio_play(path) -> bool plays a WAV from the robot's files (voice.py), or None"""
         self.fs = fs
@@ -141,6 +142,7 @@ class SkillRunner:
         self.log = log or (lambda m: None)
         self.busy = busy or (lambda: None)
         self.audio_play = audio_play
+        self.rl_running = rl_running or (lambda: False)
         self.engine_cfg = wasmtime.Config()
         self.engine_cfg.epoch_interruption = True
         self._lock = threading.Lock()
@@ -171,7 +173,13 @@ class SkillRunner:
 
     def status(self):
         r = self._run
-        j = {"running": r is not None}
+        try:
+            rl = bool(self.rl_running())
+        except Exception:
+            rl = False
+        j = {"running": r is not None,
+             "infinite_skill_running": bool(r is not None and r.infinite),
+             "rl_policy_running": rl}
         if r is not None:
             j["name"] = r.name
         if r is None and self.last_result >= 0:
@@ -227,6 +235,7 @@ class SkillRunner:
             if not (path.endswith(".wasm") or path.endswith(".mpxe")):
                 return 400, "only .wasm and .mpxe files run as skills"
             run = _Run(self, path, name, params)
+            run.infinite = bool(e and e.get("behaviour"))
             try:
                 rc = run.mcu.call("begin")
             except McuError as ex:

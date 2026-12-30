@@ -29,7 +29,7 @@ def _bridge_call(name, *args, timeout=5):
     return Bridge.call(name, *args, timeout=timeout)
 
 
-def setup(app, settings, identity, hub, log, base_dir, busy=None, voice_getter=None, policies=None, link=None):
+def setup(app, settings, identity, hub, log, base_dir, busy=None, voice_getter=None, policies=None, link=None, rl_running=None):
     """returns the Ctx (fs, perms, registry, skills, lua, tools, agent, rl)"""
     from claw.fs import RobotFS
     from claw.perms import Permissions
@@ -56,7 +56,7 @@ def setup(app, settings, identity, hub, log, base_dir, busy=None, voice_getter=N
         return (ident.robot_key(), ident.robot_id) if ident is not None else (None, None)
 
     ctx.registry = Registry(ctx.fs, key_source, log)
-    ctx.skills = SkillRunner(ctx.fs, ctx.registry, ctx.mcu_call, ctx.perms, log, busy=busy,
+    ctx.skills = SkillRunner(ctx.fs, ctx.registry, ctx.mcu_call, ctx.perms, log, busy=busy, rl_running=rl_running,
                              audio_play=(lambda path: audio_play(voice_getter, path)) if voice_getter else None)
     ctx.lua = LuaRunner(ctx.fs, ctx.perms, ctx.mcu_call, log, skills=ctx.skills, registry=ctx.registry)
     ctx.tools = Tools(ToolLink(lambda n, *a: _bridge_call(n, *a, timeout=5)), ctx.registry, ctx.skills, ctx.fs,

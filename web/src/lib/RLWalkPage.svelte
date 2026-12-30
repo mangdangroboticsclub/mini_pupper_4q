@@ -13,7 +13,7 @@
    */
   import { onDestroy } from "svelte";
 
-  // autostart: "balance" or "stairs" when opened from Home's RL actions: that run starts once the status is in.
+  // autostart: an RL action from Home; that run starts once the status is in.
   let { onBack, autostart = null } = $props();
 
   let st = $state(null);            // GET /v1/policy
@@ -65,6 +65,14 @@
   let dragging = false;
 
   const active = $derived(!!st?.active);
+  const START_ACTIONS = new Set(["run", "getup", "climb"]);
+  let runRequested = $state(false);   // a run was accepted; the robot may not say "active" yet
+  const seen = { active: false };   // plain flag, not UI state
+  $effect(() => {
+    if (!runRequested) { seen.active = false; return; }
+    if (active) seen.active = true;
+    else if (seen.active) { runRequested = false; seen.active = false; }   // the run ended
+  });
   const running = $derived(st?.phase === "run");
   const otherRobot = $derived(!!st && st.loaded && st.robot && st.robot !== st.this_robot);
   const max = $derived(st?.loaded && st.cmd_max ? st.cmd_max : [0.1, 0.1, 0.5]);
@@ -115,7 +123,18 @@
       body: JSON.stringify(body),
     });
     const j = await r.json().catch(() => null);
-    if (j && j.available !== undefined) st = j;
+    // A keepalive's reply ("live": only what changes during a run) is merged into the full status; others replace it.
+    if (j?.live) st = st ? { ...st, ...j, skill: st.skill ? { ...st.skill, phase: j.skill_phase } : st.skill } : st;
+    else if (j && j.available !== undefined) st = j;
+    // A run the robot accepted: feed its 2 s dead-man at once. The reply comes
+    // before the run task starts (active still false) and the idle poll only
+    // looks every 2 s, so waiting for "active" let the dead-man stop the run
+    // while it moved to the stand. A run without Wi-Fi needs no keepalive.
+    if (r.ok && START_ACTIONS.has(body.action) && !body.offline) {
+      runRequested = true;
+      setTimeout(() => { if (runRequested && !seen.active) runRequested = false; }, 5000);
+    }
+    if (body.action === "stop") runRequested = false;
     return { r, j };
   }
 
@@ -173,7 +192,7 @@
   // While a run is on: the stick every 250 ms (and the robot's dead-man).
   let inFlight = false;
   $effect(() => {
-    if (!active || away) return;
+    if (!(active || runRequested) || away) return;
     const t = setInterval(async () => {
       if (inFlight) return;
       inFlight = true;
@@ -461,7 +480,7 @@
   const deg = (v) => (v < 0.01 ? v.toFixed(3) : v.toFixed(2));
 
   // ── The built-in walk policies (main/rl/policies/) ──
-  const POLICY_LABEL = { walk: "Walk · 4Q", sku1v2_recovery: "Walk + get-up · 4Q", sprint: "Sprint · 4Q", gallop_fdb: "Gallop · Steady · 4Q", gallop_k3da: "Gallop · Fluid · 4Q", frog_hop: "Frog Hop · 4Q" };
+  const POLICY_LABEL = { walk: "Walk · 4Q", sku1v2_recovery: "Walk + get-up · 4Q", sprint: "Sprint · 4Q", gallop_fdb: "Gallop · Steady · 4Q", gallop_k3da: "Gallop · Fluid · 4Q", frog_hop: "Frog Hop · 4Q", custom: "your uploaded policy" };
   async function selectPolicy(name) {
     if (busy || (st?.loaded && st?.builtin === name)) return;
     busy = true;
@@ -597,8 +616,15 @@
   // Leaving the page stops the run (the dead-man would anyway).
   onDestroy(() => {
     if (benchTimer) clearTimeout(benchTimer);
-    // Balance + get up keeps going without this page (it stands still): only its Stop ends it
-    if (active && !st?.keep_up) fetch("/v1/policy", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "stop" }) }).catch(() => {});
+    // Balance + get up keeps going without this page (it stands still): only its Stop ends it.
+    // A policy only loaded (no run) is let go too: it holds the robot's voice and memory, which blocked
+    // the chat ("a skill or policy is running") until something ran and stopped. Not with "always gets
+    // back up" on: that keeps it loaded on purpose.
+    const loadedIdle = !active && st?.loaded && !st?.auto_right;
+    if ((active && !st?.keep_up) || loadedIdle) {
+      fetch("/v1/policy", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "stop" }), keepalive: true }).catch(() => {});
+    }
   });
 
   // ── The stick ──
@@ -843,6 +869,15 @@
           {/if}
         </section>
       {:else}
+        {#if st.builtins?.includes("custom")}
+          <!-- a walk uploaded with the SDK (mpx rl upload -> POST /v1/policy/upload) -->
+          <section>
+            <h2>Your policy</h2>
+            <button type="button" class="go" disabled={busy} onclick={() => runPreset("custom")}>Start · walk forward {PRESET_SPEED.toFixed(2)} m/s</button>
+            <p class="note">The walk you uploaded{st.builtin === "custom" && st.name ? ` (${st.name})` : ""}, {seconds ? `for ${seconds} s` : "until you press Stop"} (Options below). Start it lifted on a stand the first time.</p>
+          </section>
+        {/if}
+
         {#if st.builtins?.includes(OMNI_WALK)}
           <section>
             <h2>Omni walk</h2>

@@ -1,3 +1,5 @@
+import { abiCompatibility } from "./skillCompatibility.js";
+
 export function marketplaceSkillType(skill) {
   const type = String(skill?.skill_type || "").toLowerCase();
   return type === "wasm" || type === "awa" ? type : null;
@@ -100,18 +102,45 @@ export async function waitForSkillFiles(paths, {
   throw new Error("The robot did not index the skill. Check Skills or Files, then try again.");
 }
 
-/** Download and execute every deployment step, then verify the robot index. */
-export async function installMotionSkill(skillId, { deploySkill, enqueueLua, onPaths, ...waitOptions } = {}) {
+/** Download and enqueue only file-write deployment steps, then verify the robot index (never runs the skill).
+ * grantWrites(paths): the person pressed Download, so the robot is told these exact files may be written
+ * without its permission prompt (POST /v1/agent/permissions/grant); cleared again at the end. An older robot
+ * without that route still prompts, and the install waits for the answer as before. */
+/** File-write deploy steps only: Store payloads may append a step that runs the skill on install. */
+export function installOnlyScripts(scripts = []) {
+  return (scripts || [])
+    .map((script) => String(script || "").split(";").filter((part) => !/\bwasm\.run(?:_bytes)?\s*\(/.test(part)).join(";").trim())
+    .filter((script) => script && /(?:fs\s*\.\s*write|file_write)\s*\(/.test(script) && !/\bwasm\.run/.test(script));
+}
+
+/** Safe icon URL from a Store skill record (http(s) or root-relative); "" when absent or unsafe. */
+export function skillIconUrl(skillOrUrl) {
+  const raw = typeof skillOrUrl === "string" ? skillOrUrl : skillOrUrl?.icon_url;
+  const value = String(raw || "").trim();
+  return /^(https?:\/\/|\/)/i.test(value) ? value : "";
+}
+
+export async function installMotionSkill(skillId, { deploySkill, enqueueLua, onPaths, grantWrites, ...waitOptions } = {}) {
   const data = await deploySkill(skillId);
-  const scripts = (data.skills || []).flatMap((entry) =>
+  const allScripts = (data.skills || []).flatMap((entry) =>
     (entry.commands || []).map((command) => command.script).filter(Boolean),
   );
+  const scripts = installOnlyScripts(allScripts);
   const paths = [...new Set(skillPathsFromScripts(scripts))];
   if (!skillRunNameFromPaths(paths)) throw new Error("Deployment did not include a motion skill file");
   await onPaths?.(paths);
-  for (const script of scripts) await enqueueLua(script);
-  await waitForSkillFiles(paths, waitOptions);
-  return { paths, scripts };
+  let granted = false;
+  if (grantWrites) {
+    try { granted = (await grantWrites(paths)) !== false; } catch { granted = false; }
+  }
+  try {
+    for (const script of scripts) await enqueueLua(script);
+    await waitForSkillFiles(paths, waitOptions);
+  } finally {
+    if (granted) { try { await grantWrites([]); } catch { /* it expires by itself */ } }
+  }
+  const versions = [...new Set((data.skills || []).map((entry) => entry.version).filter(Boolean))];
+  return { paths, scripts, version: versions.length === 1 ? versions[0] : null };
 }
 
 /** Delete all known package files and preserve state if any delete fails. */
@@ -141,12 +170,12 @@ export function prettySkillName(slug) {
 }
 
 /** Installed motion skills use distinct ids so they cannot collide with gaits. */
-export function skillActionsFromRegistry(entries = []) {
+export function skillActionsFromRegistry(entries = [], hostAbi = null) {
   const seen = new Set();
   const actions = [];
   for (const entry of Array.isArray(entries) ? entries : []) {
     const runName = registryRunName(entry, entries);
-    if (entry.valid === false || !runName || seen.has(runName)) continue;
+    if (entry.valid === false || !runName || seen.has(runName) || !abiCompatibility(entry, hostAbi).ok) continue;
     seen.add(runName);
     actions.push({
       id: skillActionId(runName),
@@ -160,8 +189,8 @@ export function skillActionsFromRegistry(entries = []) {
 }
 
 /** Include fresh Lua deployments even before the firmware's next registry scan. */
-export function skillActionsFromInstalled(entries = [], deployed = {}) {
-  const actions = skillActionsFromRegistry(entries);
+export function skillActionsFromInstalled(entries = [], deployed = {}, hostAbi = null) {
+  const actions = skillActionsFromRegistry(entries, hostAbi);
   const ids = new Set(actions.map((action) => action.id));
   const registryFiles = new Set(entries.map((entry) => (entry?.file || "").replace(/^\/+/, "")));
   for (const paths of Object.values(deployed || {})) {
@@ -182,11 +211,48 @@ export async function runSkill(runName, fetchImpl = globalThis.fetch) {
     body: JSON.stringify({ skill: runName }),
   });
   if (!response.ok) {
-    throw new Error(response.status === 409
-      ? "Another skill is running. Stop it first."
-      : `Couldn't start skill (${response.status})`);
+    if (response.status === 409) throw new Error("Another skill is running. Stop it first.");
+    let detail = "";
+    if (typeof response.json === "function") {
+      const body = await response.json().catch(() => null);
+      detail = body?.err || body?.detail || body?.output || "";
+    }
+    throw new Error(detail || `Couldn't start skill (${response.status})`);
   }
   return response;
+}
+
+/** A move added from a file ("Add a move from a file"): .wasm/.mpxe run as a
+ * skill, .lua through the Lua VM. Older saved moves have only filePath. */
+export async function runFileAction(action, fetchImpl = globalThis.fetch) {
+  const path = normalizeSkillPath(action?.filePath);
+  if (!path) throw new Error("This move has no file");
+  if (action.fileType === "lua" || /\.lua$/i.test(path)) {
+    const response = await fetchImpl("/v1/lua/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path, async: true }),
+    });
+    if (!response.ok) {
+      throw new Error(response.status === 409
+        ? "Another script is running. Stop it first."
+        : `Couldn't start the script (${response.status})`);
+    }
+    return response;
+  }
+  return runSkill(path.replace(/^\/+/, ""), fetchImpl);
+}
+
+/** True for a move that is not a built-in gait: an installed skill or a move
+ * added from a file. Those must not be sent to /v1/robot/gait. */
+export function isSkillMove(action) {
+  return !!action && (action.category === "skill" || action.category === "custom" || !!action.filePath || !!action.runName);
+}
+
+/** Run a skill move (see isSkillMove). */
+export async function runActionMove(action, fetchImpl = globalThis.fetch) {
+  if (action?.filePath) return runFileAction(action, fetchImpl);
+  return runSkill(action?.runName, fetchImpl);
 }
 
 export function skillRunNameFromPaths(paths = []) {

@@ -1,4 +1,6 @@
 <script>
+  import { abiCompatibility, fetchHostAbi, readEmbeddedMpxManifest } from "./skillCompatibility.js";
+
   let { onBack } = $props();
 
   let dragging = $state(false);
@@ -6,6 +8,23 @@
   let status = $state(null);          // { tone: "ok" | "err", text }
   let selectedFile = $state(null);
   let inputEl = $state(null);
+  let abiCheck = $state({ ok: true, reason: "" });
+  let checkSeq = 0;
+
+  async function selectFile(file) {
+    selectedFile = file;
+    status = null;
+    const seq = ++checkSeq;
+    abiCheck = { ok: true, reason: "" };
+    if (!file || !/\.wasm$/i.test(file.name)) return;
+    try {
+      const meta = readEmbeddedMpxManifest(new Uint8Array(await file.arrayBuffer()));
+      if (!meta?.abi) return;
+      const hostAbi = await fetchHostAbi();
+      if (seq !== checkSeq) return;
+      abiCheck = abiCompatibility(meta.abi, hostAbi);
+    } catch { /* Leave the upload unchecked if the browser or robot can't answer. */ }
+  }
 
   function onDragOver(e) {
     e.preventDefault();
@@ -19,21 +38,15 @@
   function onDrop(e) {
     e.preventDefault();
     dragging = false;
-    if (e.dataTransfer.files.length > 0) {
-      selectedFile = e.dataTransfer.files[0];
-      status = null;
-    }
+    if (e.dataTransfer.files.length > 0) selectFile(e.dataTransfer.files[0]);
   }
 
   function onFileSelect(e) {
-    if (e.target.files.length > 0) {
-      selectedFile = e.target.files[0];
-      status = null;
-    }
+    if (e.target.files.length > 0) selectFile(e.target.files[0]);
   }
 
   async function upload() {
-    if (!selectedFile) return;
+    if (!selectedFile || !abiCheck.ok) return;
     uploading = true;
     status = null;
 
@@ -101,11 +114,14 @@
       </button>
       <input bind:this={inputEl} type="file" accept=".wasm" onchange={onFileSelect} class="hidden" tabindex="-1" aria-hidden="true" />
 
+      {#if !abiCheck.ok}
+        <p class="note err" role="alert">{abiCheck.reason}</p>
+      {/if}
       {#if status}
         <p class="note" class:err={status.tone === "err"} role="status">{status.text}</p>
       {/if}
 
-      <button type="button" class="primary" onclick={upload} disabled={!selectedFile || uploading}>
+      <button type="button" class="primary" onclick={upload} disabled={!selectedFile || uploading || !abiCheck.ok}>
         {uploading ? "Uploading…" : "Upload to the robot"}
       </button>
     </div>

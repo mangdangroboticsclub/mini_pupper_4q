@@ -1,7 +1,7 @@
 # Mini Pupper 4Q web frontend (`web/`)
 
 The browser app for Mini Pupper 4Q: a Svelte 5 + Vite project based on the ESP32 firmware's
-`pwa-claw`, kept separate from the Python backend in `../python/`.
+`pwa-claw` (commit `a2eb0eb` on `firmware-dev`, merged from `415600e`), kept separate from the Python backend in `../python/`.
 
 `npm run build` writes static files to `web/dist/` (and copies `public/` into it).
 `python/main.py` serves `web/dist/` (`WebUI(assets_dir_path=...)` plus `web_speed.py` for gzip and ETag/304).

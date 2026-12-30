@@ -2,19 +2,24 @@
   import ActionIcon from "./ActionIcon.svelte";
 
   /**
-   * Every move the robot knows, to run or pin to Quick actions.
+   * Every action the robot knows, to run or pin to a section on Home.
    *
-   * @prop actions      built-in moves [{ id, label, emoji }]
-   * @prop custom       moves the user added [{ id, label, emoji }]
+   * @prop actions      built-in actions [{ id, label, emoji }]
+   * @prop custom       actions the user added [{ id, label, emoji }]
    * @prop skills       installed motion skills [{ id, label, runName }]
    * @prop pinned       pinned ids
    * @prop onRun        (id) => void
    * @prop onTogglePin  (id) => void
-   * @prop onDelete     (id) => void — custom moves only
-   * @prop onAdd        () => void
+   * @prop onDelete     (id) => void — custom actions only
+   * @prop onAdd        () => void; omit for a fixed catalogue
    * @prop onBack       () => void
    */
-  let { actions = [], custom = [], skills = [], pinned = [], onRun, onTogglePin, onDelete, onAdd, onBack } = $props();
+  let {
+    actions = [], custom = [], skills = [], pinned = [], onRun, onTogglePin, onDelete, onAdd, onBack,
+    title = "All moves", builtInTitle = "Built in", itemName = "move", pinTarget = "Quick actions",
+    runVerb = "Run", searchPlaceholder = "Search moves",
+    hint = "Tap a move to run it. The pin puts it in Quick actions on Home.", disabled = false,
+  } = $props();
 
   let query = $state("");
   const match = (a) => !query.trim() || a.label.toLowerCase().includes(query.trim().toLowerCase());
@@ -26,11 +31,11 @@
 {#snippet tile(a, isCustom)}
   {@const on = pinned.includes(a.id)}
   <li class="tile">
-    <button type="button" class="run" onclick={() => onRun?.(a.id)} aria-label="Run {a.label}">
+    <button type="button" class="run" disabled={disabled} onclick={() => onRun?.(a.id)} aria-label="{runVerb} {a.label}">
       <span class="ico"><ActionIcon id={a.id} emoji={a.emoji} /></span>
       <span class="lbl">{a.label}</span>
     </button>
-    <button type="button" class="pin" class:on onclick={() => onTogglePin?.(a.id)} aria-pressed={on} aria-label={on ? `Unpin ${a.label}` : `Pin ${a.label} to Quick actions`}>
+    <button type="button" class="pin" class:on onclick={() => onTogglePin?.(a.id)} aria-pressed={on} aria-label={on ? `Unpin ${a.label}` : `Pin ${a.label} to ${pinTarget}`}>
       <svg width="14" height="14" viewBox="0 0 24 24" fill={on ? "currentColor" : "none"} stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M5 17h14v-2.5c0-.8-.7-1.5-1.5-1.5h-11c-.8 0-1.5.7-1.5 1.5z"/><path d="M12 13V7L9.7 2.3h4.6L12 7"/></svg>
     </button>
     {#if isCustom}
@@ -46,20 +51,24 @@
     <button type="button" class="round" onclick={onBack} aria-label="Back">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>
     </button>
-    <h1>All moves</h1>
-    <button type="button" class="round" onclick={onAdd} aria-label="Add a move">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-    </button>
+    <h1>{title}</h1>
+    {#if onAdd}
+      <button type="button" class="round" onclick={onAdd} aria-label="Add a move">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
+    {:else}
+      <span class="bar-spacer" aria-hidden="true"></span>
+    {/if}
   </header>
 
   <div class="scroll">
     <div class="inner">
       <label class="search">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
-        <span class="sr">Search moves</span>
-        <input type="search" bind:value={query} placeholder="Search moves" />
+        <span class="sr">{searchPlaceholder}</span>
+        <input type="search" bind:value={query} placeholder={searchPlaceholder} />
       </label>
-      <p class="hint">Tap a move to run it. The pin puts it in Quick actions on Home.</p>
+      <p class="hint">{hint}</p>
 
       {#if shownSkills.length}
         <h2>Installed skills</h2>
@@ -71,11 +80,11 @@
         <ul class="grid">{#each shownCustom as a (a.id)}{@render tile(a, true)}{/each}</ul>
       {/if}
 
-      <h2>Built in</h2>
+      <h2>{builtInTitle}</h2>
       {#if shownBuiltIn.length}
         <ul class="grid">{#each shownBuiltIn as a (a.id)}{@render tile(a, false)}{/each}</ul>
       {:else}
-        <p class="hint">No move called “{query}”.</p>
+        <p class="hint">No {itemName} called “{query}”.</p>
       {/if}
     </div>
   </div>
@@ -85,6 +94,7 @@
   .page { position: absolute; inset: 0; z-index: 20; background: var(--page); display: flex; flex-direction: column; }
   .bar { height: 64px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; padding: 8px 16px 0; }
   .bar h1 { font-size: 18px; font-weight: 800; }
+  .bar-spacer { width: 44px; height: 44px; }
   .round {
     width: 44px; height: 44px; border-radius: 22px; border: none; background: var(--ground); color: var(--ink);
     display: grid; place-items: center; cursor: pointer;
@@ -104,6 +114,8 @@
     padding: 12px 6px; cursor: pointer; transition: transform var(--dur-fast);
   }
   .run:active { transform: scale(0.97); background: var(--mpx-yellow); }
+  .run:disabled { opacity: 0.5; cursor: default; }
+  .run:disabled:active { transform: none; background: #fff; }
   .ico { font-size: 24px; line-height: 1; }
   .lbl { font-size: 13px; font-weight: 700; text-align: center; line-height: 1.2; }
   .pin, .del {

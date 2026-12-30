@@ -7,15 +7,17 @@
     onSave,
     onBack,
     customActions = [],
+    skills = [],          // installed skills (Store / Lua deploys), [{ id, label, runName }]
     onAddAction,
     onDeleteAction,
   } = $props();
 
   const buttonPositions = [
-    { id: 'action-top',    label: 'Top',    icon: 'triangle' },
-    { id: 'action-right',  label: 'Right',  icon: 'circle' },
-    { id: 'action-bottom', label: 'Bottom', icon: 'pentagon' },
-    { id: 'action-left',   label: 'Left',   icon: 'square' },
+    // Shared by both pads: on the PS4 pad these are Triangle / Circle / X / Square.
+    { id: 'action-top',    label: 'Triangle', icon: 'triangle' },
+    { id: 'action-right',  label: 'Circle',   icon: 'circle' },
+    { id: 'action-bottom', label: 'X',        icon: 'pentagon' },
+    { id: 'action-left',   label: 'Square',   icon: 'square' },
   ];
 
   // ── Built-in actions with emoji + category ───────────────
@@ -30,12 +32,21 @@
     { id: "spin90", label: "Spin 90°", emoji: "🔃", color: "#D97A29", category: "gait" },
     { id: "jump", label: "Jump", emoji: "🤸", color: "#D97A29", category: "gait" },
     { id: "dig", label: "Dig", emoji: "⛏️", color: "#E08A2E", category: "gait" },
-    { id: "backflip_k7_405_l2", label: "Backflip without screen", emoji: "🤸", color: "#117a65", category: "gait" },
-    { id: "backflip_k7_405_l2d3", label: "Backflip safe with screen", emoji: "🤸", color: "#D14949", category: "gait" },
+    { id: "backflip2", label: "Backflip safe with screen", emoji: "🤸", color: "#D14949", category: "gait" },
+    { id: "sideflip", label: "Side flip", emoji: "🤸", color: "#B03A3A", category: "gait" },
   ];
 
   // ── Merge built-in + custom actions ──────────────────────
-  let allActions = $derived([...builtinActions, ...customActions]);
+  // Installed skills are listed too, so any move the robot has can go on a button.
+  let allActions = $derived.by(() => {
+    const seen = new Set();
+    return [...builtinActions, ...skills, ...customActions].filter((a) => {
+      if (!a?.id || seen.has(a.id)) return false;
+      seen.add(a.id);
+      return true;
+    });
+  });
+  const isCustom = (id) => customActions.some((c) => c.id === id);
 
   // ── State ────────────────────────────────────────────────
   let selectedPosition = $state(buttonPositions[0].id);
@@ -164,7 +175,7 @@
         <h2>Your moves</h2>
         <ul class="grid">
           {#each skillActions as action (action.id)}
-            {@render tile(action, action.category === "skill" || action.category === "custom")}
+            {@render tile(action, isCustom(action.id))}
           {/each}
         </ul>
       {/if}

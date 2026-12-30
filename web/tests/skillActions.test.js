@@ -3,12 +3,16 @@ import test from "node:test";
 import {
   deleteSkillFiles,
   installMotionSkill,
+  installOnlyScripts,
+  skillIconUrl,
+  isSkillMove,
   marketplaceSkillType,
   normalizeDeployedSkills,
   prettySkillName,
   reconcileDeployedSkills,
   registryEntryForSkill,
   registryRunName,
+  runActionMove,
   runSkill,
   skillActionId,
   skillActionsFromInstalled,
@@ -170,14 +174,36 @@ test("Store packages match exact registry files instead of filename prefixes", (
   ], "vendor~same"), null);
 });
 
-test("Move install records paths, executes all steps, and waits for indexing", async () => {
+test("install scripts run only file writes and never wasm.run from deploy steps", () => {
+  const storeSteps = [
+    "local i = fs.info(); print('FS: ' .. i.used .. '/' .. i.total)",
+    'do local raw = "x"; local ok = fs.write("/moonwalk.mpxe", raw) end',
+    "if fs.exists('/moonwalk.mpxe') then print('ok'); wasm.run('/moonwalk.mpxe', 'on_start') else print('bad') end",
+  ];
+  const kept = installOnlyScripts(storeSteps);
+  assert.equal(kept.length, 1);
+  assert.match(kept[0], /fs\.write/);
+  assert.doesNotMatch(kept.join("\n"), /wasm\.run/);
+  assert.deepEqual(installOnlyScripts(['fs.write("/a.wasm", x); wasm.run("/a.wasm", "on_start")']), ['fs.write("/a.wasm", x)']);
+});
+
+test("skill icon url allows http(s) or root-relative URLs and rejects unsafe schemes", () => {
+  assert.equal(skillIconUrl({ icon_url: " https://media.mangdang.org/icon.webp " }), "https://media.mangdang.org/icon.webp");
+  assert.equal(skillIconUrl("/icons/moonwalk.png"), "/icons/moonwalk.png");
+  assert.equal(skillIconUrl("http://192.168.1.112/icon.png"), "http://192.168.1.112/icon.png");
+  assert.equal(skillIconUrl("javascript:alert(1)"), "");
+  assert.equal(skillIconUrl({ icon_url: "data:text/html,x" }), "");
+  assert.equal(skillIconUrl({}), "");
+});
+
+test("Move install records paths, runs only file-write steps, and waits for indexing", async () => {
   const events = [];
   const scripts = [
     'fs.write("/notes.txt", "x")',
     'fs.write("/moonwalk.mpxe", bytes)',
   ];
   const result = await installMotionSkill("vendor~moonwalk", {
-    deploySkill: async () => ({ skills: [{ commands: scripts.map((script) => ({ script })) }] }),
+    deploySkill: async () => ({ skills: [{ version: "1.4.0", commands: scripts.map((script) => ({ script })) }] }),
     onPaths: (paths) => events.push(["paths", paths]),
     enqueueLua: async (script) => events.push(["enqueue", script]),
     fetchImpl: async () => ({
@@ -187,7 +213,27 @@ test("Move install records paths, executes all steps, and waits for indexing", a
     attempts: 1,
   });
   assert.deepEqual(result.paths, ["/notes.txt", "/moonwalk.mpxe"]);
+  assert.equal(result.version, "1.4.0");
   assert.deepEqual(events.map((event) => event[0]), ["paths", "enqueue", "enqueue"]);
+});
+
+test("Move install from a Store deploy payload downloads the file without running it", async () => {
+  const queued = [];
+  const b64 = "AAAA";
+  const scripts = [
+    "local i = fs.info(); print('FS: ' .. i.used .. '/' .. i.total)",
+    `do\n  local b64 = [[${b64}]]\n  local raw = crypto.base64_decode(b64)\n  local ok = fs.write("/glitch_reboot.wasm", raw)\n  print("write=" .. tostring(ok))\nend`,
+    "if fs.exists('/glitch_reboot.wasm') then print('deployed'); wasm.run('/glitch_reboot.wasm', 'on_start') else print('failed') end",
+  ];
+  const result = await installMotionSkill("vendor~glitch_reboot", {
+    deploySkill: async () => ({ skills: [{ version: "1.2.0", commands: scripts.map((script) => ({ script })) }] }),
+    enqueueLua: async (script) => { queued.push(script); },
+    fetchImpl: async () => ({ ok: true, json: async () => ({ skills: [{ file: "/glitch_reboot.wasm" }] }) }),
+    attempts: 1,
+  });
+  assert.deepEqual(queued, [scripts[1]]);
+  assert.deepEqual(result.paths, ["/glitch_reboot.wasm"]);
+  assert.equal(result.version, "1.2.0");
 });
 
 test("Move install rejects payloads without a skill before queueing Lua", async () => {
@@ -234,4 +280,52 @@ test("failed auxiliary deletion leaves the skill file for a complete retry", asy
     /Couldn't delete \/notes.txt/,
   );
   assert.deepEqual(deleted, ["/notes.txt"]);
+});
+
+test("isSkillMove tells skills and file moves from built-in gaits", () => {
+  assert.equal(isSkillMove({ id: "jump", category: "gait" }), false);
+  assert.equal(isSkillMove({ id: "skill:moonwalk", category: "skill", runName: "moonwalk" }), true);
+  assert.equal(isSkillMove({ id: "custom_1", category: "skill", filePath: "/dance.lua" }), true);
+  assert.equal(isSkillMove(undefined), false);
+});
+
+test("runActionMove runs skills, wasm files and Lua files on the right endpoint", async () => {
+  const calls = [];
+  const fetchImpl = async (url, options) => { calls.push([url, JSON.parse(options.body)]); return { ok: true }; };
+  await runActionMove({ category: "skill", runName: "moonwalk" }, fetchImpl);
+  await runActionMove({ category: "skill", filePath: "/skills/hop.mpxe", fileType: "mpxe" }, fetchImpl);
+  await runActionMove({ category: "skill", filePath: "/dance.lua", fileType: "lua" }, fetchImpl);
+  assert.deepEqual(calls, [
+    ["/v1/skills/run", { skill: "moonwalk" }],
+    ["/v1/skills/run", { skill: "skills/hop.mpxe" }],
+    ["/v1/lua/run", { path: "/dance.lua", async: true }],
+  ]);
+  await assert.rejects(
+    runActionMove({ filePath: "/dance.lua" }, async () => ({ ok: false, status: 409 })),
+    /Another script is running/,
+  );
+});
+
+test("a Store download's files are approved ahead on the robot, then the approval is cleared", async () => {
+  const events = [];
+  await installMotionSkill("vendor~moonwalk", {
+    deploySkill: async () => ({ skills: [{ commands: [{ script: 'fs.write("/moonwalk.mpxe", "x")' }] }] }),
+    grantWrites: async (paths) => { events.push(["grant", paths]); return true; },
+    enqueueLua: async () => events.push(["enqueue"]),
+    fetchImpl: async () => ({ ok: true, json: async () => ({ skills: [{ file: "/moonwalk.mpxe" }] }) }),
+    attempts: 1,
+  });
+  assert.deepEqual(events, [["grant", ["/moonwalk.mpxe"]], ["enqueue"], ["grant", []]]);
+});
+
+test("an older robot without the approval route still installs (it prompts)", async () => {
+  const events = [];
+  await installMotionSkill("vendor~moonwalk", {
+    deploySkill: async () => ({ skills: [{ commands: [{ script: 'fs.write("/moonwalk.mpxe", "x")' }] }] }),
+    grantWrites: async (paths) => { events.push(["grant", paths]); return false; },
+    enqueueLua: async () => events.push(["enqueue"]),
+    fetchImpl: async () => ({ ok: true, json: async () => ({ skills: [{ file: "/moonwalk.mpxe" }] }) }),
+    attempts: 1,
+  });
+  assert.deepEqual(events, [["grant", ["/moonwalk.mpxe"]], ["enqueue"]]);
 });
