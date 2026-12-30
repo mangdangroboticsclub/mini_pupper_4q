@@ -100,21 +100,21 @@ compiles unchanged.
 
 | Module | Files | Role |
 |---|---|---|
-| Web server | `main.py`, `esp_api.py` | serves `assets/` (firmware-dev's `www/`), routes the API |
+| Web server | `main.py`, `esp_api.py`, `web_speed.py` | serves the built Svelte app `web/dist/` (gzipped + ETag via `web_speed.py`), routes the API |
 | MCU link | `mcu_link.py` | Bridge supervisor: hello, settings, IP, log, move rows |
 | Settings | `nvs_store.py` | `nvs.json` |
 | Display | `display_api.py` | `/v1/display`, GIF library and transfer |
 | RL networks | `policy_net.py`, `policies/*.mpxp` | numpy evaluation |
 | Wi-Fi | `tools/mpx_wifi.py`, `tools/mpx-wifi.service` | client and fallback AP |
 | Autostart | `tools/mpx_start.sh` | starts the app at boot |
-| Camera | `camera.py`, `camera_ui.js`, `tools/setup_camera.sh` | live view, picture settings, photos; the CAMERA0 device-tree fix |
+| Camera | `camera.py`, `web/src/unoq/camera_ui.js`, `tools/setup_camera.sh` | live view, picture settings, photos; the CAMERA0 device-tree fix |
 | Look at me | `face_track.py`, `face/` (YuNet, MIT) | the head follows the face it sees |
 | On-demand packages | `pylibs.py` | installs vosk / onnxruntime into `.pylibs/` when first needed |
-| Voice and sounds | `voice.py`, `voice_ui.js` | headset sounds, voice commands (Vosk), Hold to talk |
+| Voice and sounds | `voice.py`, `web/src/unoq/voice_ui.js` | headset sounds, voice commands (Vosk), Hold to talk |
 | Board setup | `tools/setup_board.sh`, `tools/mpx_start.sh`, `tools/mpx_wifi.py` | a new board in one command, `--check`; start at power-on; Wi-Fi |
-| Home card | `home_ui.js` | the Camera & voice card on the web app's home screen |
+| Web frontend | `web/` (Svelte 5 + Vite, `pwa-claw` source + 4Q changes in `src/`), `web/src/unoq/` | browser app; built to `web/dist/` on a PC (`cd web && npm ci && npm run build`). `web/src/unoq/` holds the UNO Q cards/windows (`camera_ui.js`, `voice_ui.js`, `home_ui.js`, `skills_ui.js`, `qwiic_ui.js`), bundled into `m.js` |
 | Headset | `tools/setup_bt_audio.sh`, `tools/mpx_bt_reconnect.sh`, `tools/mpx-bt.service` | Bluetooth audio setup, pairing, reconnect |
-| Qwiic | `qwiic.py`, `qwiic_ui.js` (MCU: `qwiic.cpp`) | the Qwiic connector: Modulino LED Matrix, Buzzer, Distance (`mpx_wall_vx`: the walks' forward speed before a wall), the Settings card |
+| Qwiic | `qwiic.py`, `web/src/unoq/qwiic_ui.js` (MCU: `qwiic.cpp`) | the Qwiic connector: Modulino LED Matrix, Buzzer, Distance (`mpx_wall_vx`: the walks' forward speed before a wall), the Settings card |
 | Cloud identity | `identity.py`, `certs/` | the robot's ID from the MCU's hardware UID, enrollment, `/v1/gateway/config` |
 | Cloud chat | `cloud_chat.py`, `claw/hub.py` | the Pupper chat: the cloud gateway (encrypted websocket) or the Local brain |
 | Marketplace | `marketplace.py` | the Store's proxy (browse, buy, download) |
@@ -162,5 +162,12 @@ On the PC: `python tools/port_from_esp.py C:\esp\projects\firmware-dev` (robot,
 display, RL, routes, Bosch drivers from its `managed_components`, cJSON kept as it
 is in `sketch/`, the policies into `python/policies/`), and when LVGL
 changes `python tools/vendor_lvgl.py C:\esp\projects\firmware-dev\lvgl`
-(needs gcc). Copy `www/*` into `assets/`.
+(needs gcc).
+
+The web frontend is a Svelte app in `web/` (from `pwa-claw`). To pull newer `pwa-claw` changes, merge its
+`src/` and `public/` into `web/` and keep the 4Q source changes (RL skills in `src/lib/rlSkills.js`,
+`RLSkillSheet.svelte`, `POLICY_LABEL` in `RLWalkPage.svelte`, the move retry in `Controller.svelte`,
+and `import "./unoq/index.js"` in `src/main.js`). Build on the PC with `cd web && npm ci && npm run build`:
+it writes `web/dist/`, which is committed and copied to the board by `setup_board.sh` — the board needs
+no Node. Do not edit `web/dist/` by hand.
 

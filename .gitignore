@@ -3,6 +3,10 @@ __pycache__/
 *.pyc
 .cache/
 
+# Svelte frontend dependencies (web/dist is built output, kept so the board needs no Node)
+/web/node_modules/
+/web/.vite/
+
 # The board's own files, written by the app in its folder (README "Where things are kept")
 nvs.json
 settings.json

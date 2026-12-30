@@ -233,7 +233,7 @@ def test_routes(lib, q, monkeypatch):
     assert "icons" not in c.get("/v1/qwiic?live=1").json() and [t["id"] for t in j["tunes"]][:2] == ["beep", "hello"]
     assert c.post("/v1/qwiic/buzzer", json={"tune": "beep"}).status_code == 200
     assert c.post("/v1/qwiic/settings", json={"stop_cm": 50}).json()["stop_cm"] == 50
-    assert "Qwiic" in c.get("/v1/ui/qwiic.js").text and len(Link.on_ready) == 1
+    assert c.get("/v1/ui/qwiic.js").status_code == 404 and len(Link.on_ready) == 1   # UI is in the bundled web app
     assert json.dumps(j)
 
 

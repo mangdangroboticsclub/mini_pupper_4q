@@ -1,12 +1,12 @@
-"""web_speed.py -- the web app's own files (assets/: m.js, the 3D model, the CSS ...) sent compressed and revalidated.
+"""web_speed.py -- the built Svelte app (web/dist/: m.js, the 3D model, the CSS ...) sent compressed and revalidated.
 
-The app is about 1.5 MB of files (m.js 570 KB, the 3D library 460 KB, ...) and its service worker asks for them again
+The app is about 1.5 MB of files (m.js, the 3D library, ...) and its service worker asks for them again
 on every visit. Served here, each file goes out gzip-compressed (about a quarter of the size) with an ETag, and a
 visit that already has it gets "304 Not Modified" (a few bytes) instead of the file. The compressed copy is made once
 and kept until the file changes.
 
-A plain ASGI middleware: only GET / HEAD of an existing file in assets/ is answered here. Everything else (the API,
-the camera stream, the page itself with its added scripts, websockets) goes on to the app untouched.
+A plain ASGI middleware: only GET / HEAD of "/" or an existing file in web/dist is answered here. Everything else
+(the API, the camera stream, websockets) goes on to the app untouched.
 """
 import gzip
 import hashlib
@@ -15,7 +15,7 @@ import threading
 
 TYPES = {".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json",
          ".svg": "image/svg+xml", ".html": "text/html; charset=utf-8", ".webmanifest": "application/manifest+json"}
-SKIP = {"sw.js", "index.html"}       # the service worker as is; the page: camera.py adds the scripts to it
+SKIP = {"sw.js"}                      # the service worker goes to WebUI as it is
 
 
 class FileCache:
@@ -25,8 +25,8 @@ class FileCache:
         self._files = {}
 
     def path(self, url_path):
-        rel = url_path.lstrip("/")
-        if not rel or os.path.basename(rel) in SKIP or os.path.splitext(rel)[1].lower() not in TYPES:
+        rel = url_path.lstrip("/") or "index.html"
+        if os.path.basename(rel) in SKIP or os.path.splitext(rel)[1].lower() not in TYPES:
             return None
         full = os.path.realpath(os.path.join(self.root, rel))
         if not full.startswith(self.root + os.sep) or not os.path.isfile(full):

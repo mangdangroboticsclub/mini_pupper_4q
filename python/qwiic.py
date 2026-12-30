@@ -17,13 +17,11 @@ over the Bridge; the MCU then scrolls or animates it by itself. New icons or fon
   POST /v1/qwiic/settings     {"guard": true, "stop_cm": 30, "sounds": true}   any of them
                               guard = "Stop before walls": sketch/qwiic.cpp mpx_wall_vx takes the forward speed of
                               the walks away while the Distance sees something nearer than stop_cm
-  GET  /v1/ui/qwiic.js        the card on the web app's Settings tab (qwiic_ui.js)
 
 "distance": {"mm": 345} or {"mm": null} (nothing within about 1.2 m); null = no sensor.
 What the matrix shows and the settings are kept in settings.json ("qwiic") and used again after a restart.
 """
 import json
-import os
 import struct
 import threading
 import time
@@ -31,7 +29,6 @@ import unicodedata
 
 from arduino.app_utils import Bridge
 
-HERE = os.path.dirname(os.path.abspath(__file__))
 W, H = 12, 8
 MAX_COLS = 512             # sketch/qwiic.h MPX_QW_MAX_COLS
 CHUNK = 160                # a Bridge message is 256 bytes
@@ -393,7 +390,7 @@ def register(app, link, settings, log, busy=lambda: False):
     import asyncio
 
     from fastapi import Request
-    from fastapi.responses import JSONResponse, Response
+    from fastapi.responses import JSONResponse
 
     q = Qwiic(settings, log, busy)
     link.on_ready.append(q.at_sketch_start)
@@ -428,10 +425,5 @@ def register(app, link, settings, log, busy=lambda: False):
     @app.post("/v1/qwiic/settings")
     async def qwiic_settings(request: Request):
         return await _post(request, q.configure)
-
-    @app.get("/v1/ui/qwiic.js")
-    async def qwiic_ui():
-        with open(os.path.join(HERE, "qwiic_ui.js"), "rb") as f:
-            return Response(f.read(), media_type="text/javascript", headers={"Cache-Control": "no-cache"})
 
     return q

@@ -221,6 +221,18 @@ Issues and pull requests are welcome, and the open roadmap items are a good plac
 Before opening a pull request, run the tests with `tools/claw_test/run.sh` (Linux or WSL).
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how the code is laid out.
 
+The browser frontend is a Svelte app in its own directory, `web/`. Its built output is `web/dist/`,
+which `python/main.py` serves. After changing anything in `web/src/` (or `web/public/`), rebuild it
+on a PC and commit `web/dist/` so the board can update without Node:
+
+```bash
+cd web
+npm ci
+npm run build
+npm test
+```
+
+
 ## Credits
 
 - [Arduino](https://www.arduino.cc/): the UNO Q board, App Lab and the Router Bridge.

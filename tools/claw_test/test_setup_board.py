@@ -63,12 +63,13 @@ class Board:
                 f.write("#!/bin/bash\n" + body + "\n")
             os.chmod(p, 0o755)
         self.repo = os.path.join(self.home, "mini_pupper_4q")
-        for d in ("python", "assets", "sketch"):
+        for d in ("python", "web/dist", "sketch"):
             os.makedirs(os.path.join(self.repo, d))
         os.makedirs(os.path.join(self.repo, "tools"))
         for n in ("setup_board.sh", "mpx_start.sh", "mpx-wifi.service", "mpx_wifi.py"):
             shutil.copy(os.path.join(REPO, "tools", n), os.path.join(self.repo, "tools", n))
         self.put(self.repo, "python/main.py", "new")
+        self.put(self.repo, "web/dist/index.html", "web")
         self.put(self.repo, "sketch/sketch.ino", "sketch")
         self.put(self.repo, "app.yaml", "name: x")
         self.app = os.path.join(self.home, "ArduinoApps", "mpx_unoq")
@@ -114,6 +115,7 @@ def test_new_board(board):
                          "--serial-port /dev/ttyHS1 --serial-baudrate 460800\n")
     assert board.read(board.s, "core").strip() == "1.1.0"
     assert board.read(board.mcu, "sketch/sketch.ino") == "sketch" and board.read(board.app, "python/main.py") == "new"
+    assert board.read(board.app, "web/dist/index.html") == "web"
     assert not os.path.exists(os.path.join(board.app, "sketch"))
     assert board.read(board.s, "cron").count("@reboot") == 1
     assert os.stat(os.path.join(board.home, "mpx_start.sh")).st_mode & stat.S_IXUSR
@@ -129,6 +131,7 @@ def test_again_and_update_keep_the_robots_own_files(board):
     board.put(board.app, "nvs.json", "calibration")
     board.put(board.app, ".identity/identity.json", "key")
     board.put(board.app, "fs/skill.lua", "bought")
+    board.put(board.app, "assets/old.js", "stale")
     board.put(board.mcu, "sketch/old_file.cpp", "gone from the repository")
     board.put(board.repo, "python/main.py", "newer")
     open(os.path.join(board.s, "log"), "w").close()
@@ -136,6 +139,7 @@ def test_again_and_update_keep_the_robots_own_files(board):
     assert rc == 0, out
     assert [board.read(board.app, f) for f in ("nvs.json", ".identity/identity.json", "fs/skill.lua")] == ["calibration", "key", "bought"]
     assert board.read(board.app, "python/main.py") == "newer" and "no calibration" not in out
+    assert not os.path.exists(os.path.join(board.app, "assets"))
     assert not os.path.exists(os.path.join(board.mcu, "sketch/old_file.cpp"))
     assert board.read(board.s, "cron") == "0 3 * * * backup\n@reboot %s/mpx_start.sh > %s/app_autostart.log 2>&1\n" % (board.home, board.home)
     assert "restart arduino-router" not in board.log() and "core install" not in board.log()   # done already: left alone

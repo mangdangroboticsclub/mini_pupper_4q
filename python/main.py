@@ -1,7 +1,7 @@
 """mpx_unoq -- Mini Pupper on the Arduino UNO Q, behaving like the ESP32-S3 firmware
 (mpv2onlyRL): the same movement code on the MCU and the same web app here.
 
-Open http://<board>:7000 for the ESP's web app (pwa-claw, in assets/). The routes
+Open http://<board>:7000 for the web app (Svelte app in web/, built to web/dist/). The routes
 it calls are answered by esp_api.py; the robot and Servo Studio ones by the sketch.
 
 Files in the app folder:
@@ -41,6 +41,7 @@ import web_speed                                       # noqa: E402  (the app's 
 import policy_net                                      # noqa: E402
 
 BASE = os.path.dirname(HERE)
+WEB_DIST = os.path.join(BASE, "web", "dist")
 
 
 class Log:
@@ -76,8 +77,8 @@ settings = Settings(os.path.join(BASE, "settings.json"))
 nvs = NvsStore(BASE, log)
 link = McuLink(nvs, log)
 policies = Policies(log)       # the RL networks the sketch asks for (pol_fwd)
-ui = WebUI()
-web_speed.install(ui.app, camera.ASSETS)   # the web app's own files gzip-compressed and revalidated (ETag / 304)
+ui = WebUI(assets_dir_path=WEB_DIST)
+web_speed.install(ui.app, WEB_DIST)   # the built Svelte app gzip-compressed and revalidated (ETag / 304)
 identity_manager = None
 enrollment = None
 cloud_chat = None
@@ -116,18 +117,14 @@ def _voice(app):
     v = voice.register(app, link, log)
     VOICE.append(v)
     esp_api.GAIT_LISTENERS.append(v.on_web_gait)
-    camera.PAGE_SCRIPTS.append("/v1/voice/ui.js")
-    camera.PAGE_SCRIPTS.append("/v1/ui/home.js")     # the Camera & voice card (home_ui.js)
 
 def _backflip(app):
     backflip_test.register(app, link, log)
-    camera.PAGE_SCRIPTS.append("/v1/ui/skills.js")    # its card on the Skills tab (skills_ui.js)
 
 
 def _qwiic(app):
     q = qwiic.register(app, link, settings, log, busy=policy_net.running)
     backflip_test.RESULT_LISTENERS.append(lambda landed: q.sound("happy" if landed else "sad"))
-    camera.PAGE_SCRIPTS.append("/v1/ui/qwiic.js")     # its card on the Settings tab (qwiic_ui.js)
 
 
 def _claw(app):

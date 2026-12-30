@@ -63,6 +63,7 @@ def test_files_compressed_and_revalidated(tmp_path):
     from web_speed import install
     (tmp_path / "m.js").write_text("console.log('hi');" * 2000)
     (tmp_path / "sw.js").write_text("self.x=1")
+    (tmp_path / "index.html").write_text("<h1>svelte</h1>")
     app = FastAPI()
 
     @app.get("/v1/ping")
@@ -83,6 +84,9 @@ def test_files_compressed_and_revalidated(tmp_path):
     assert "content-encoding" not in raw.headers and len(raw.content) == 36000
     assert c.get("/v1/ping").json() == {"ok": True}                       # the API: untouched
     assert c.get("/sw.js").json() == {"from": "app"}                      # the service worker: the app's
+    idx = c.get("/", headers={"Accept-Encoding": "gzip"})
+    assert idx.status_code == 200 and idx.text == "<h1>svelte</h1>" and idx.headers["etag"]
+    assert c.get("/index.html", headers={"If-None-Match": idx.headers["etag"]}).status_code == 304
     assert c.get("/../etc/passwd").status_code == 404
     (tmp_path / "m.js").write_text("changed")
     time.sleep(0.01)
@@ -208,7 +212,7 @@ def test_routes(tmp_path, monkeypatch):
     test.thread.join(10)
     assert c.get("/v1/test/backflip").json()["running"] is False
     assert c.post("/v1/test/backflip", json={"action": "x"}).status_code == 400
-    assert "Backflip test" in c.get("/v1/ui/skills.js").text
+    assert c.get("/v1/ui/skills.js").status_code == 404   # UI lives in the bundled Svelte app, not a Python route
 
 
 # ── PollCache, the command lane, mcu_link.http (stable presses) ─────────

@@ -9,18 +9,15 @@ test waits until someone stands the robot up (upright for UPRIGHT_HOLD_S), then 
                           {"action": "stop"}                (after the flip in progress)
   GET  /v1/test/backflip  the state: running, phase, landed, fell, attempts, streak (landed since the last fall),
                           best_streak, results ("L"/"F" per flip, in order), last tilt, battery, message
-  GET  /v1/ui/skills.js   the card on the Skills tab (skills_ui.js)
 
 The flip goes straight to the sketch (POST /v1/robot/gait {"mode": "backflip"}, the 4Q's backflip2), as the app's
 own button does.
 """
 import json
 import math
-import os
 import threading
 import time
 
-HERE = os.path.dirname(os.path.abspath(__file__))
 UPRIGHT_MAX_DEG = 35.0     # to start, the robot stands
 LAND_MAX_DEG = 50.0        # after a flip, more than this: it did not land
 SETTLE_S = 1.5             # after the move, before the IMU is read
@@ -195,7 +192,7 @@ class BackflipTest:
 
 def register(app, link, log):
     from fastapi import Request
-    from fastapi.responses import JSONResponse, Response
+    from fastapi.responses import JSONResponse
 
     test = BackflipTest(link, log)
 
@@ -221,10 +218,5 @@ def register(app, link, log):
         else:
             st, j = 400, {"ok": False, "error": "action: start | stop"}
         return _j(j, st)
-
-    @app.get("/v1/ui/skills.js")
-    async def skills_ui():
-        with open(os.path.join(HERE, "skills_ui.js"), "rb") as f:
-            return Response(f.read(), media_type="text/javascript", headers={"Cache-Control": "no-cache"})
 
     return test

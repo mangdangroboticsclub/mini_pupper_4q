@@ -354,7 +354,7 @@ def hook_short_reply(t):
     {"brief":true, state, phase, steps, late_steps, tilt_deg, getups, getups_ok}) instead of the whole status
     (~1 KB). On the UNO Q every reply crosses the Bridge's serial link, the same link the network's 20 ms round
     trips use: a 1 KB status (every second from the keep-alive, then every 3 s from a poll) made about one in
-    four of them late. The app merges a brief reply into the status it has (assets/m.js) and polls nothing else
+    four of them late. The app merges a brief reply into the status it has (web/) and polls nothing else
     during a run; a reply after the run has ended is the full status again."""
     old = "esp_err_t status_reply(httpd_req_t *req, const char *status, const char *error)\n{\n"
     assert t.count(old) == 1, "http_policy.cc: status_reply() changed: update port_from_esp.py"
@@ -635,7 +635,7 @@ def port_display(esp):
 # ("sku1v2_recovery", the same walker) and its get-up ("getup_sku1"). No SKU1 or SKU2 policies.
 # One slot of the UNO Q's own, "sprint" (hook_sprint_builtin): mini_pupper_4_rl's SKU1 sprint
 # (skills/walker/policies/sku1_sprint/sprint_sku1.mpxp, format 2 -> 1 by claw/rl_upload.py to_format1, named
-# "sku4q_sprint"), the app's "4Q RL Sprint" (tools/patch_m_js.py); and two of its SKU1 gallops
+# "sku4q_sprint"), the app's "4Q RL Sprint" (web/src/lib/rlSkills.js); and two of its SKU1 gallops
 # (gallop_sku1/gallop_sku1_k3da.mpxp and _fdb.mpxp, named "sku4q_gallop_k3da" / "_fdb"), format 2 files: their
 # input blocks carry a 3.5 Hz stride clock (hook_format2_runner), the app's "4Q Gallop" cards; and the KAIST hop
 # (frog_hop_sku1_forward.mpxp, format 2 -> 1, named "sku4q_frog_hop"), the app's "4Q Frog Hop".

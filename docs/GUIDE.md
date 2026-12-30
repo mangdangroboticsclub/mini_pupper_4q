@@ -149,7 +149,8 @@ and with the sensor unplugged the robot walks on (the card says so).
   the pictures. New icons go into `ICONS` there: no new sketch.
 - Other modules can be chained on the same cable. They are listed by name but do nothing yet: to add one, read
   or write it in `sketch/qwiic.cpp`'s task (never from a Bridge function or a walk), report it in
-  `mpx_qwiic_state`, and give it a route in `python/qwiic.py` and a part of the card in `python/qwiic_ui.js`.
+  `mpx_qwiic_state`, and give it a route in `python/qwiic.py` and a part of the card in `web/src/unoq/qwiic_ui.js`
+  (then rebuild the web app on a PC: `cd web && npm run build`).
   `tools/claw_test/test_qwiic.py` runs all of it on a PC with pretend modules. Two of the same kind need different addresses (Arduino_Modulino's AddressChanger).
 - The matrix draws up to 200 mA with every LED on, from the board's 3.3 V.
 

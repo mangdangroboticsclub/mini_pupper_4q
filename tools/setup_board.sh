@@ -137,7 +137,13 @@ if [ -f "$SRC/sketch/sketch.ino" ] && [ "$SRC/sketch" != "$MCU/sketch" ]; then
     mv "$MCU/sketch.new" "$MCU/sketch"
 fi
 if [ "$SRC" != "$APP" ]; then
-    cp -R "$SRC/python" "$SRC/assets" "$SRC/tools" "$SRC/app.yaml" "$APP/" || die "could not copy the app (disk space: df -h)"
+    cp -R "$SRC/python" "$SRC/tools" "$SRC/app.yaml" "$APP/" || die "could not copy the app (disk space: df -h)"
+    # The Svelte build lives in web/dist (built on a PC: cd web && npm ci && npm run build). Replace it cleanly
+    # and remove the old root assets/ folder from before the frontend was separated.
+    [ -f "$SRC/web/dist/index.html" ] || die "no built web app in $SRC/web/dist (build it on a PC first: cd web && npm ci && npm run build)"
+    rm -rf "$APP/web/dist" "$APP/assets"
+    mkdir -p "$APP/web"
+    cp -R "$SRC/web/dist" "$APP/web/" || die "could not copy the web app (disk space: df -h)"
 fi
 if [ -d "$APP/sketch" ]; then
     rm -rf "$MCU/sketch.from_app" && mv "$APP/sketch" "$MCU/sketch.from_app"
