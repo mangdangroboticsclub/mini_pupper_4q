@@ -174,6 +174,7 @@ class McuLink:
         return a == 172 and 16 <= b <= 31
 
     HOST_NET = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".host_net")
+    MDNS_NAME = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".mdns_name")
 
     def _host_net(self):
         """(ip, hostname) of the board itself, from .host_net in the app folder:
@@ -228,7 +229,14 @@ class McuLink:
         if ap:                                # the board's own AP: "join MPX-Dog-XXXXXX 192.168.2.1"
             now = (False, "", ap + " 192.168.2.1")
         else:
-            now = (bool(ip), ip + ":7000" if ip else "", name or "the board's Wi-Fi")
+            mdns = ""
+            try:
+                with open(self.MDNS_NAME) as f:
+                    mdns = f.read().strip()
+            except OSError:
+                pass
+            addr = mdns + ".local" if (mdns and ip) else (ip + ":7000" if ip else "")
+            now = (bool(ip), addr, name or "the board's Wi-Fi")
         if force or now != self._net_last:
             try:
                 Bridge.call("mp_net", now[0], now[1], now[2], timeout=3)
