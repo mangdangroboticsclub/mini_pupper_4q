@@ -18,6 +18,7 @@ STUBS = {
     "apt-get": 'echo "apt $*" >> $S/log; touch $S/dnsmasq',
     "dnsmasq": "exit 0",
     "docker": "echo log",
+    "avahi-publish-address": "exit 0",
     "crontab": 'if [ "$1" = -l ]; then [ -f $S/cron ] && cat $S/cron || { echo "no crontab" >&2; exit 1; }; else cat > $S/cron.n; mv $S/cron.n $S/cron; fi',
     "systemctl": '''echo "systemctl $*" >> $S/log
 case "$1" in
@@ -55,6 +56,8 @@ esac''',
 class Board:
     def __init__(self, tmp):
         self.home, self.s, self.etc, self.bin = (str(tmp / n) for n in ("home", "state", "etc", "bin"))
+        self.usr_sbin = str(tmp / "usr_local_sbin")
+        os.makedirs(self.usr_sbin, exist_ok=True)
         for d in (self.home, self.s, self.etc, self.bin):
             os.makedirs(d)
         for name, body in STUBS.items():
@@ -66,7 +69,7 @@ class Board:
         for d in ("python", "web/dist", "sketch"):
             os.makedirs(os.path.join(self.repo, d))
         os.makedirs(os.path.join(self.repo, "tools"))
-        for n in ("setup_board.sh", "mpx_start.sh", "mpx-wifi.service", "mpx_wifi.py"):
+        for n in ("setup_board.sh", "mpx_start.sh", "mpx-wifi.service", "mpx_wifi.py", "setup_localname.sh", "mpx_localname.py", "mpx_port80.py", "mpx-localname.service", "mpx-port80.service"):
             shutil.copy(os.path.join(REPO, "tools", n), os.path.join(self.repo, "tools", n))
         self.put(self.repo, "python/main.py", "new")
         self.put(self.repo, "web/dist/index.html", "web")
@@ -94,7 +97,8 @@ class Board:
         return self.read(p) if os.path.exists(p) else ""
 
     def run(self, *args, script=None, **env):
-        e = {"PATH": self.bin + ":/usr/bin:/bin", "HOME": self.home, "S": self.s, "ETC": self.etc, "WAIT": "0", **env}
+        e = {"PATH": self.bin + ":/usr/bin:/bin", "HOME": self.home, "S": self.s, "ETC": self.etc, "USRSBIN": self.usr_sbin,
+             "LOCALNAME_MAC": "14:b5:cd:f5:66:e7", "TMPDIR": self.s, "WAIT": "0", **env}
         r = subprocess.run(["bash", script or os.path.join(self.repo, "tools", "setup_board.sh"), *args], env=e,
                            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
         return r.returncode, r.stdout + r.stderr
@@ -201,3 +205,94 @@ def test_no_wifi_and_options(board):
     assert board.run("--nope")[0] == 2
     rc, out = board.run("--help")
     assert rc == 0 and "git clone" in out and "set -u" not in out
+
+
+# ── local name MP4-xxxxxx.local: set up once, skipped when already active ──
+def test_localname_set_up_once_and_skipped_on_second_setup(board):
+    rc, out = board.run()
+    assert rc == 0, out
+    assert board.read(board.etc, "mpx-mdns-name").strip() == "mp4-f566e7"
+    assert board.read(board.app, ".mdns_name").strip() == "MP4-F566E7"
+    assert "mp4-f566e7.local" in out and "set up" in out
+    log1 = board.log()
+    assert "restart mpx-localname.service" in log1 and "restart mpx-port80.service" in log1
+
+    # Second setup run: localname helper must not restart or reinstall anything.
+    open(os.path.join(board.s, "log"), "w").close()
+    rc, out = board.run()
+    assert rc == 0, out
+    log2 = board.log()
+    assert "already set up and running (nothing changed)" in out
+    bad_local = [l for l in log2.splitlines() if any(s in l for s in ("mpx-localname", "mpx-port80")) and not l.startswith("systemctl is-")]
+    assert bad_local == [] and "apt " not in log2
+
+    rc, out = board.run("--check")
+    assert rc == 0 and "All good" in out
+
+
+def test_localname_standalone_does_zero_mutations_on_repeat(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    sdir = tmp_path / "state"
+    sdir.mkdir()
+
+    stubs = {
+        "sudo": 'exec "$@"',
+        "avahi-publish-address": "exit 0",
+        "apt-get": 'echo "apt $*" >> "$S/calls"; exit 0',
+        "systemctl": r"""
+echo "systemctl $*" >> "$S/calls"
+for last in "$@"; do :; done
+case "$1" in
+  is-enabled) [ -f "$S/enabled_$last" ] && exit 0 || exit 1 ;;
+  is-active) [ -f "$S/active_$last" ] && exit 0 || exit 1 ;;
+  enable) touch "$S/enabled_$last" ;;
+  restart) touch "$S/active_$2" ;;
+esac
+exit 0
+""",
+    }
+    for name, body in stubs.items():
+        f = bin_dir / name
+        f.write_text("#!/bin/bash\n" + body + "\n")
+        f.chmod(0o755)
+
+    etc, usrsbin, app = (tmp_path / n for n in ("etc", "usr", "app"))
+    for d in (etc, usrsbin, app, app / "tools"):
+        d.mkdir(exist_ok=True, parents=True)
+
+    import shutil
+    src_tools = os.path.join(REPO, "tools")
+    for n in ("setup_localname.sh", "mpx_localname.py", "mpx_port80.py", "mpx-localname.service", "mpx-port80.service"):
+        shutil.copy(os.path.join(src_tools, n), app / "tools" / n)
+
+    env = {
+        "PATH": str(bin_dir) + ":/usr/bin:/bin", "HOME": str(tmp_path), "S": str(sdir),
+        "ETC": str(etc), "USRSBIN": str(usrsbin), "APP": str(app),
+        "LOCALNAME_MAC": "14:b5:cd:f5:66:e7", "TMPDIR": str(tmp_path),
+    }
+    script = str(app / "tools" / "setup_localname.sh")
+
+    r1 = subprocess.run(["bash", script], env=env, capture_output=True, text=True, timeout=20)
+    assert r1.returncode == 0, r1.stdout + r1.stderr
+    (sdir / "calls").write_text("")
+
+    r2 = subprocess.run(["bash", script], env=env, capture_output=True, text=True, timeout=20)
+    assert r2.returncode == 0 and "already set up" in r2.stdout
+    lines2 = (sdir / "calls").read_text().splitlines()
+    mutating = [l for l in lines2 if any(k in l for k in ("restart", "enable ", "daemon-reload", "stop", "start")) or l.startswith(("apt", "install"))]
+    assert mutating == [], lines2
+
+    # Inactive service gets restarted while the already-active sibling is left alone.
+    (sdir / "active_mpx-localname.service").unlink()
+    (sdir / "calls").write_text("")
+    r3 = subprocess.run(["bash", script], env=env, capture_output=True, text=True, timeout=20)
+    assert r3.returncode == 0
+    lines3 = (sdir / "calls").read_text().splitlines()
+    assert "systemctl restart mpx-localname.service" in lines3
+    assert "systemctl restart mpx-port80.service" not in lines3
+
+    # Stem from /etc/mpx-mdns-name is reused even if MAC later changes.
+    env2 = dict(env, LOCALNAME_MAC="14:b5:cd:f5:99:99")
+    subprocess.run(["bash", script], env=env2, check=True, capture_output=True)
+    assert (etc / "mpx-mdns-name").read_text().strip() == "mp4-f566e7"

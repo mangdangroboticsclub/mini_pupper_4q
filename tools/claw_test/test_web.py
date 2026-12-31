@@ -358,3 +358,121 @@ def test_a_command_gets_through_while_polls_wait(monkeypatch, tmp_path):
     gets = [i for i, a in enumerate(sk.asked) if a[0] == "GET"]
     assert len(gaits) == 1 and gaits[0] <= 1, sk.asked[:4]            # right after the one GET that was on its way
     assert len(gets) == 20
+
+
+# ── localname publisher and port 80 helper (mpx-localname.service / mpx-port80.service) ──
+def _load_localname_mod():
+    import importlib.util
+    path = os.path.join(os.path.dirname(__file__), "..", "..", "tools", "mpx_localname.py")
+    spec = importlib.util.spec_from_file_location("mpx_localname", path)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def test_localname_publisher_spawns_once_and_only_on_change():
+    m = _load_localname_mod()
+    assert m.board_ip("172.18.0.1 192.168.1.50 127.0.0.1") == "192.168.1.50"
+    assert m.board_ip("172.31.0.2 fe80::1 192.168.2.10") == "192.168.2.10"
+    assert m.board_ip("") == ""
+
+    class FakeChild:
+        def __init__(self):
+            self.alive = True
+            self.terminated = 0
+        def poll(self):
+            return None if self.alive else 0
+        def terminate(self):
+            self.terminated += 1
+            self.alive = False
+        def wait(self, timeout=None):
+            return 0
+        def kill(self):
+            self.alive = False
+
+    children = []
+    def spawn(stem, ip):
+        c = FakeChild()
+        c.stem, c.ip = stem, ip
+        children.append(c)
+        return c
+
+    pub = m.Publisher(spawn=spawn)
+    assert pub.ensure("mp4-f566e7", "192.168.1.112") is True
+    for _ in range(20):
+        assert pub.ensure("mp4-f566e7", "192.168.1.112") is False   # loop ticks: never respawns
+    assert len(children) == 1 and children[0].terminated == 0
+
+    assert pub.ensure("mp4-f566e7", "192.168.1.120") is True        # IP changed: exactly one new child
+    assert len(children) == 2 and children[0].terminated == 1
+    assert children[1].ip == "192.168.1.120"
+    pub.close()
+    assert children[1].terminated == 1 and pub.proc is None
+
+
+def test_mpx_port80_tcp_forwarder_relays_bytes(tmp_path):
+    import socket
+    import subprocess
+    import sys
+    import threading
+    import time
+
+    def free_port():
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        return port
+
+    target_port = free_port()
+    listen_port = free_port()
+    backend = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    backend.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    backend.bind(("127.0.0.1", target_port))
+    backend.listen(8)
+    stop = threading.Event()
+
+    def serve_backend():
+        backend.settimeout(0.5)
+        while not stop.is_set():
+            try:
+                conn, _ = backend.accept()
+            except socket.timeout:
+                continue
+            try:
+                data = conn.recv(4096)
+                conn.sendall(b"REPLY:" + data)
+            finally:
+                conn.close()
+
+    th = threading.Thread(target=serve_backend, daemon=True)
+    th.start()
+
+    script = os.path.join(os.path.dirname(__file__), "..", "..", "tools", "mpx_port80.py")
+    proc = subprocess.Popen([sys.executable, script, "--listen-port", str(listen_port), "--target-port", str(target_port)])
+    try:
+        deadline = time.time() + 10
+        for i in range(3):
+            while True:
+                try:
+                    c = socket.create_connection(("127.0.0.1", listen_port), timeout=2)
+                    break
+                except OSError:
+                    if time.time() > deadline:
+                        raise
+                    time.sleep(0.05)
+            payload = ("ping-%d" % i).encode() * 200
+            c.sendall(payload)
+            got = b""
+            while len(got) < len(payload) + 6:
+                chunk = c.recv(4096)
+                if not chunk:
+                    break
+                got += chunk
+            c.close()
+            assert got == b"REPLY:" + payload
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+        stop.set()
+        backend.close()

@@ -111,7 +111,8 @@ It takes 10 to 20 minutes the first time and ends with the robot's address. (`gi
 `sudo apt install -y git` first.)
 
 **4. Open the web app.** Go to `http://<robot IP>:7000` on your phone or PC (the address is also on the
-robot's screen). Do **Settings → Calibration** first, still on the stand. With no Wi-Fi, the robot opens
+robot's screen), or `http://MP4-<MAC>.local` with no port (setup derives the last 3 MAC bytes, e.g.
+`MP4-F566E7.local`, and shows it on screen). Do **Settings → Calibration** first, still on the stand. With no Wi-Fi, the robot opens
 its own network `MPX-Dog-XXXXXX`: join it and open `http://192.168.2.1:7000`.
 
 **Update later:**

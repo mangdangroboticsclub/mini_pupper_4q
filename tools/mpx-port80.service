@@ -1,0 +1,11 @@
+[Unit]
+Description=Mini Pupper 4Q HTTP port 80 to web app 7000 forward
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/sbin/mpx-port80.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

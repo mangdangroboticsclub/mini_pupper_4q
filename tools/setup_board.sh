@@ -22,6 +22,7 @@ HOME_DIR=${HOME:-/home/arduino}
 APP=$HOME_DIR/ArduinoApps/mpx_unoq
 MCU=$HOME_DIR/mpx_mcu
 ETC=${ETC:-/etc}             # (tests use another one)
+USRSBIN=${USRSBIN:-/usr/local/sbin}
 SRC=$(cd "$(dirname "$0")/.." && pwd)
 HELLO=http://127.0.0.1:7000/unoq/hello
 WAIT=${WAIT:-1}              # (tests: 0 = no waiting)
@@ -84,6 +85,9 @@ check() {
     if crontab -l 2>/dev/null | grep -q mpx_start; then ok "starts by itself at power-on"; else bad "does not start at power-on. Run setup_board.sh"; fi
     if [ "$(systemctl is-active mpx-wifi 2>/dev/null)" = active ]; then ok "Wi-Fi helper"; else
         bad "the Wi-Fi helper is not running: no address on the screen without Wi-Fi, no MPX-Dog network. Run setup_board.sh"; fi
+    if [ -f "$APP/tools/setup_localname.sh" ]; then
+        APP="$APP" ETC="$ETC" USRSBIN="${USRSBIN:-/usr/local/sbin}" bash "$APP/tools/setup_localname.sh" --check >/dev/null 2>&1 && ok "local name (MP4-xxxxxx.local)" || note "local name not active (IP address works; run bash $APP/tools/setup_localname.sh)"
+    fi
     if internet; then ok "internet"; else note "no internet (needed for the setup, the Store and the chat; not for walking)"; fi
     ip=$(board_ip)
     [ -n "$ip" ] && echo && echo "  Web app: ${B}http://$ip:7000${N}"
@@ -159,13 +163,15 @@ if crontab -l 2>/dev/null | grep -q mpx_start; then ok "already"; else
     ok "set"
 fi
 
-step 4/7 "Wi-Fi helper (the address on the screen, the MPX-Dog network, the app's Wi-Fi page)"
+step 4/7 "Wi-Fi helper and local name (the MPX-Dog network, the Wi-Fi page, MP4-xxxxxx.local)"
 if [ "$WIFI" = 0 ]; then note "left out (--no-wifi)"; else
     command -v dnsmasq >/dev/null || [ -x /usr/sbin/dnsmasq ] || sudo apt-get install -y dnsmasq-base || note "dnsmasq-base did not install: the robot cannot open its own network"
     sed "s#/home/arduino/ArduinoApps/mpx_unoq#$APP#g" "$APP/tools/mpx-wifi.service" | sudo tee "$ETC/systemd/system/mpx-wifi.service" >/dev/null &&
         sudo systemctl daemon-reload && sudo systemctl enable mpx-wifi >/dev/null 2>&1 && sudo systemctl restart mpx-wifi || die "the Wi-Fi helper did not start: journalctl -u mpx-wifi -n 30"
     ok "running"
 fi
+# Idempotent: already configured and active -> does nothing (no restart, no apt, no re-publish).
+APP="$APP" ETC="$ETC" USRSBIN="$USRSBIN" bash "$APP/tools/setup_localname.sh" || note "local name helper failed (the IP address still works)"
 
 step 5/7 "Arduino core $CORE"
 v=$(core_version)
