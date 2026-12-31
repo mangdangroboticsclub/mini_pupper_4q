@@ -2,7 +2,8 @@
  *
  * A card under Quick actions / RL actions, built with the web app's own classes
  * (copied from its Quick actions card at run time, so it matches the app and keeps
- * matching after an update): Camera (the live window), Photo (a picture kept on
+ * matching after an update): Camera (the live window), Gestures (hand
+ * tracking, look and follow controls), Photo (a picture kept on
  * the robot), Hold to talk (the phone's microphone, recognised on the robot) and
  * Voice (headset, sounds, settings), Look at me (the head
  * follows the face it sees: face_track.py). It is put back whenever the app redraws its
@@ -18,12 +19,14 @@
     photo: '<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="M20.5 15.5l-4.8-4.8L6 19"/>',
     talk: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/>',
     voice: '<path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="13.5" width="4.5" height="6.5" rx="2"/><rect x="16.5" y="13.5" width="4.5" height="6.5" rx="2"/>',
+    gest: '<path d="M8 12V6a1.4 1.4 0 0 1 2.8 0v4.5m0-4.5a1.4 1.4 0 0 1 2.8 0V11m0-4a1.4 1.4 0 0 1 2.8 0v5m0-2.5a1.4 1.4 0 0 1 2.8 0V15c0 3-2.3 5-5.5 5h-1.5c-2 0-3.4-.9-4.4-2.4L4.8 14c-.8-1.1.7-2.2 1.6-1.3L8 14"/>',
     face: '<path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><circle cx="9.5" cy="10.5" r=".9" fill="#111"/><circle cx="14.5" cy="10.5" r=".9" fill="#111"/><path d="M9.5 14.5a3.5 3.5 0 0 0 5 0"/>',
   };
   const svg = (k) => `<svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="#111" stroke-width="1.8"
     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[k]}</svg>`;
   const TILES = [
     { id: "cam", label: "Camera", icon: "cam" },
+    { id: "gest", label: "Gestures", icon: "gest" },
     { id: "photo", label: "Photo", icon: "photo" },
     { id: "talk", label: "Hold to talk", icon: "talk" },
     { id: "voice", label: "Voice", icon: "voice" },
@@ -80,6 +83,7 @@
 
   function wire(sec) {
     sec.querySelector('[data-t="cam"]').addEventListener("click", () => window.mpxCamera && window.mpxCamera.toggle());
+    sec.querySelector('[data-t="gest"]').addEventListener("click", () => window.mpxCamera && window.mpxCamera.openGestures && window.mpxCamera.openGestures());
     sec.querySelector('[data-t="photo"]').addEventListener("click", () => window.mpxCamera && window.mpxCamera.photo());
     sec.querySelector('[data-t="voice"]').addEventListener("click", () => window.mpxVoice && window.mpxVoice.open());
     sec.querySelector('[data-t="face"]').addEventListener("click", async () => {
@@ -127,6 +131,8 @@
       : face.error && face.error.startsWith("installing") ? "Setting up\u2026" : face.face ? "Sees you" : "Looking\u2026";
     const camOn = window.mpxCamera && window.mpxCamera.isOpen();
     card.querySelector('[data-t="cam"]').classList.toggle("mpx-on", !!camOn);
+    const gb = card.querySelector('[data-t="gest"]');
+    if (gb) gb.classList.toggle("mpx-on", !!(window.mpxCamera && window.mpxCamera.gesturesOn && window.mpxCamera.gesturesOn()));
     const s = window.mpxVoice && window.mpxVoice.status();
     const hs = (s && s.headset) || {};
     const i = card.querySelector(".mpx-status i"), t = card.querySelector(".mpx-status span");

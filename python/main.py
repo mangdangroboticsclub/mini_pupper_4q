@@ -29,6 +29,7 @@ import esp_api                                         # noqa: E402
 import camera                                          # noqa: E402
 import voice                                           # noqa: E402
 import face_track                                      # noqa: E402
+import gesture                                         # noqa: E402
 from mcu_link import McuLink                           # noqa: E402
 from nvs_store import NvsStore                         # noqa: E402
 from policy_net import Policies                        # noqa: E402
@@ -148,6 +149,7 @@ esp_api.register(ui.app, link, settings, log,
                  extra=[lambda app: display_api.register(app, link, log, BASE),
                         lambda app: camera.register(app, log),      # the camera window (camera.py)
                         lambda app: _face(app),                     # "Look at me" (face_track.py)
+                        lambda app: gesture.register(app, camera.CAMERA, link, log),  # hand preview + position follow
                         lambda app: _voice(app),                    # headset sounds + voice commands
                         lambda app: _claw(app),                     # skills, Lua, Local brain (claw/)
                         lambda app: _backflip(app),                 # the Skills tab's Backflip test
