@@ -3,7 +3,7 @@
 `mpx-cli build` puts the skill's manifest in a custom WebAssembly section named
 "mpx" (JSON): slug, title, description, tags/aliases/triggers, provides_gait,
 abi, autorun, behaviour, on. Every .wasm / .mpxe in the robot's files is
-indexed (encrypted ones are decrypted for it and the plaintext dropped); a file
+indexed (encrypted ones are decrypted for it and the plaintext dropped); timeout_ms overrides the watchdog (0 = unlimited, behaviour=true legacy default); a file
 that does not authenticate or is not WebAssembly stays listed as invalid so it
 can still be deleted. GET /v1/skills/registry is to_json(), the same JSON.
 """
@@ -11,6 +11,8 @@ import json
 import threading
 
 from claw import mpxe
+
+DEFAULT_TIMEOUT_MS = 60000
 
 
 def _leb(buf, i, end):
@@ -98,10 +100,14 @@ def parse_manifest(wasm, e):
                 if t not in kw:
                     kw.append(t)
     e["keywords"] = kw
-    if isinstance(m.get("abi"), (int, float)):
+    if isinstance(m.get("abi"), (int, float)) and not isinstance(m.get("abi"), bool) and m["abi"] >= 0:
         e["abi"] = int(m["abi"])
     e["autorun"] = m.get("autorun") is True
     e["behaviour"] = m.get("behaviour") is True
+    e["timeout_ms"] = 0 if e["behaviour"] else DEFAULT_TIMEOUT_MS
+    t = m.get("timeout_ms")
+    if isinstance(t, (int, float)) and not isinstance(t, bool) and 0 <= t <= 2147483647:
+        e["timeout_ms"] = int(t)
     e["on"] = [x for x in (m.get("on") or []) if isinstance(x, str)]
     return True
 
@@ -140,7 +146,7 @@ class Registry:
                 e = {"file": path, "slug": slug, "title": slug, "version": "",
                      "description": "Runs the installed WebAssembly program '%s'." % slug,
                      "keywords": [], "abi": 0, "provides_gait": "", "autorun": False,
-                     "behaviour": False, "valid": True, "error": "", "on": []}
+                     "behaviour": False, "timeout_ms": DEFAULT_TIMEOUT_MS, "valid": True, "error": "", "on": []}
                 try:
                     plain = self.load_plain(path)
                     if not valid_module(plain):
@@ -197,6 +203,11 @@ class Registry:
 
     def to_json(self):
         keys = ("slug", "file", "title", "version", "description", "keywords", "abi", "provides_gait",
-                "autorun", "behaviour", "valid", "error", "on")
+                "autorun", "behaviour", "timeout_ms", "valid", "error", "on")
         from claw.sandbox import ABI_VERSION
-        return {"abi_version": ABI_VERSION, "skills": [{k: e[k] for k in keys} for e in self.all()]}
+        out = []
+        for e in self.all():
+            d = {k: e[k] for k in keys}
+            d["compatible"] = e["abi"] <= 0 or e["abi"] <= ABI_VERSION
+            out.append(d)
+        return {"abi_version": ABI_VERSION, "skills": out}

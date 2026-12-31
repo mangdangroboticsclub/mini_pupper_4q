@@ -24,7 +24,7 @@
  *
  * The skill also gets the robot hooks robot.cpp has had a seam for since the
  * port (mpx_robot_set_skill_hooks): while one runs the gait does not flush the
- * neutral stand over its servo writes, and the RL runner refuses to start.
+ * neutral stand over its servo writes, an ordinary RL run refuses to start (v10: skill-started policy via OP_RL_* coexists).
  * A deadman ends the run here if Linux goes quiet for 3 s (python sends a ping
  * every 0.5 s while a skill runs), so a crashed app cannot leave the bus locked.
  */
@@ -35,6 +35,7 @@
 
 #include "shim_esp.h"
 #include "robot.h"
+#include "mpx_policy.h"
 #include "imu.h"
 #include "mpx_robot.h"
 #include "cap_display.h"
@@ -61,6 +62,7 @@ enum Op : uint8_t {
     OP_DISP_FILL, OP_DISP_PIXEL, OP_DISP_RECT, OP_DISP_CIRCLE, OP_DISP_LINE, OP_DISP_ARC,
     OP_DISP_TEXT, OP_DISP_SHOW, OP_DISP_FACE, OP_DISP_SHOW_TEXT, OP_DISP_EMOTION,
     OP_DISP_COLORS, OP_DISP_BRIGHTNESS, OP_DISP_BLIT, OP_CONTROL,
+    OP_RL_SELECT, OP_RL_START, OP_RL_CMD, OP_RL_STOP, OP_RL_STATUS,
     OP_COUNT
 };
 
@@ -129,9 +131,20 @@ int8_t from_esp_err(esp_err_t e)
 }
 
 /* ── the end of a run: what wasm_sandbox.cc does after on_stop() ────── */
+// ABI v10 teardown hook: stop a policy started by this skill before gains are restored and bus released.
+void stop_skill_policy()
+{
+    if (!mpx_policy_skill_active()) return;
+    mpx_policy_stop("the owning WASM skill ended");
+    const int64_t deadline = esp_timer_get_time() + 5000000;
+    while (mpx_policy_active() && esp_timer_get_time() < deadline) vTaskDelay(pdMS_TO_TICKS(20));
+    if (mpx_policy_active()) ESP_LOGW(TAG, "skill-owned policy is still stopping after 5 s");
+}
+
 void end_run(const char *why)
 {
     if (!s_running) return;
+    stop_skill_policy();
     if (robot::servo_owned_by_skill()) {
         restore_gains();
     } else if (robot::servo_lock()) {
@@ -444,6 +457,48 @@ bool run_op(Reader &r, Writer &w)
         break;
     }
     case OP_CONTROL: s_control = r.i8(); w.i8(MPX_OK); break;
+    case OP_RL_SELECT: {
+        r.str(s, sizeof s);
+        if (!r.ok) return false;
+        char why[96] = "";
+        esp_err_t e = s[0] ? mpx_policy_select(s, why, sizeof why) : ESP_ERR_INVALID_ARG;
+        if (e == ESP_OK) e = mpx_policy_init();
+        w.i8(from_esp_err(e));
+        break;
+    }
+    case OP_RL_START: {
+        const float sec = r.f32(), hold = r.f32();
+        if (!r.ok) return false;
+        const esp_err_t ie = mpx_policy_init();
+        if (ie != ESP_OK) { w.i8(from_esp_err(ie)); break; }
+        mpx_policy_set_deadman_ms(0);   /* local skill caller: no network keepalive needed */
+        char why[96] = "";
+        const esp_err_t st = mpx_policy_start_from_skill(sec, hold, why, sizeof why);
+        if (st != ESP_OK) {
+            mpx_policy_stop("skill policy start refused");
+            w.i8(from_esp_err(st));
+            break;
+        }
+        mpx_policy_set_cmd(0.0f, 0.0f, 0.0f);
+        w.i8(MPX_OK);
+        break;
+    }
+    case OP_RL_CMD: {
+        const float vx = r.f32(), vy = r.f32(), wz = r.f32();
+        if (!r.ok) return false;
+        if (!mpx_policy_skill_active() || !mpx_policy_active()) { w.i8(MPX_ERR_STATE); break; }
+        mpx_policy_set_cmd(vx, vy, wz);
+        mpx_policy_keepalive();
+        w.i8(MPX_OK);
+        break;
+    }
+    case OP_RL_STOP: mpx_policy_stop("stopped by the WASM skill"); w.i8(MPX_OK); break;
+    case OP_RL_STATUS: {
+        mpx_policy_status_t st;
+        mpx_policy_get_status(&st);
+        w.i32((int32_t)st.state);
+        break;
+    }
     default: return false;
     }
     return r.ok;

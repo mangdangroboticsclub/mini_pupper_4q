@@ -180,6 +180,8 @@ bool      s_stairs = false;       // the next run is a Stairs one (mpx_policy_se
 
 // Requests from other tasks (under s_mux).
 bool  s_req_start = false, s_req_stop = false, s_req_dry = false, s_req_getup = false, s_req_climb = false;
+bool  s_req_from_skill = false;
+std::atomic<bool> s_skill_owned{false};
 bool  s_bench_busy = false;   // the size test (or the Test button) has the network
 float s_req_seconds = 0.0f, s_req_hold = 0.0f;
 char  s_req_why[64];
@@ -384,6 +386,7 @@ struct Run {
     bool      late_in_step;
     int64_t   t_prev;
     bool      have_host;              // robot::host::begin() succeeded for this run
+    bool      from_skill;             // this run belongs to the active WASM skill
     bool      dry;                    // no servo is touched (runner --dry)
     bool      dry_tilt_noted;         // dry: "would disarm" said once
     // the log
@@ -507,6 +510,7 @@ void finish(const char *why, bool limp_first)
     R.armed = false;
     if (R.have_host) robot::host::end();
     R.have_host = false;
+    s_skill_owned.store(false, std::memory_order_release);
     note_stop(why);
     // Busy until the log is summarised and saved (after_task), so nothing
     // (a new run, the app's Wi-Fi restore) sees an idle robot before that.
@@ -608,6 +612,8 @@ void start_run()
     seconds = s_req_seconds;
     hold = s_req_hold;
     const bool dry = s_req_dry;
+    const bool from_skill = s_req_from_skill;
+    s_req_from_skill = false;
     const bool getup_only = s_req_getup;
     s_req_getup = false;
     const bool climb_only = s_req_climb;
@@ -632,6 +638,7 @@ void start_run()
     if (R.pre_bias) std::memcpy(R.bias, s_ar_bias, sizeof(R.bias));
     s_ar_bias_ready = false;
     R.climb_only = climb_only && s_cl_ok && !R.getup_only;
+    R.from_skill = from_skill;
     // never stays down: with a get-up trained for the walk's robot (and its servo directions)
     R.auto_up = s_auto_getup && s_gu_ok && !getup_only && !R.climb_only &&
                 std::strcmp(s_gu_net.h->robot, s_net.h->robot) == 0 &&
@@ -698,9 +705,8 @@ void start_run()
     R.tilt_cf = NAN;
     set_state(MPX_POLICY_PREP);
 
-    // A skill may have been accepted while the audio hold was starting.
-    // host::begin() only requests a stop; never overlap its sandbox teardown.
-    if (robot::skill_running()) {
+    // A policy started through the skill ABI coexists with that skill; ordinary runs do not.
+    if (robot::skill_running() && !R.from_skill) {
         finish("a skill is still running or shutting down", false);
         return;
     }
@@ -713,14 +719,14 @@ void start_run()
     // host::begin() parks any gait or move and takes the servo bus. Do not
     // gate on playing_move(): that is display state and can remain "attitude"
     // or "lookpad" after the ordinary gait has been commanded to none.
-    if (robot::master_active() || robot::host::active() || !robot::host::begin()) {
+    if (robot::master_active() || robot::host::active() || !robot::host::begin(R.from_skill)) {
         finish("another controller (ROS, a host link) holds the robot", false);
         return;
     }
     R.have_host = true;
     // Pair this with start_skill_async()'s post-acceptance host check. If the
     // two submissions crossed, whichever took ownership second unwinds.
-    if (robot::skill_running()) {
+    if (robot::skill_running() && !R.from_skill) {
         finish("a skill started while the policy was taking the robot", false);
         return;
     }
@@ -1738,6 +1744,8 @@ void tick_task(void *)
                 s_req_start = false;
                 s_req_getup = false;
                 s_req_climb = false;
+                s_req_from_skill = false;
+                s_skill_owned.store(false, std::memory_order_release);
                 s_state = MPX_POLICY_IDLE;
                 s_st.state = MPX_POLICY_IDLE;
                 std::snprintf(s_st.last_stop, sizeof(s_st.last_stop), "voice/audio hold failed: %s",
@@ -2744,6 +2752,8 @@ void policy_free_resources()
     std::memset(&s_cl_net, 0, sizeof(s_cl_net));
     s_int_bytes = s_weight_bytes = 0;
     s_gu_ok = s_cl_ok = s_auto_getup = false;
+    s_req_from_skill = false;
+    s_skill_owned.store(false, std::memory_order_release);
     s_auto_right.store(false);
     s_ar_run = false;
     s_ar_since = s_ar_up_since = -1;
@@ -2989,7 +2999,8 @@ done:
     return result;
 }
 
-esp_err_t policy_start_locked(float seconds, float hold_s, bool force, bool dry, char *why, int why_len)
+esp_err_t policy_start_locked(float seconds, float hold_s, bool force, bool dry, char *why, int why_len,
+                              bool from_skill = false)
 {
     if (!s_ready.load(std::memory_order_acquire)) {
         std::snprintf(why, why_len, "policy initialization is incomplete");
@@ -3003,7 +3014,7 @@ esp_err_t policy_start_locked(float seconds, float hold_s, bool force, bool dry,
         std::snprintf(why, why_len, "a run is already on (%s)", mpx_policy_state_name(s_state));
         return ESP_ERR_INVALID_STATE;
     }
-    if (robot::skill_running()) {
+    if (robot::skill_running() && !from_skill) {
         std::snprintf(why, why_len, "a skill is still running or shutting down");
         return ESP_ERR_INVALID_STATE;
     }
@@ -3063,6 +3074,8 @@ esp_err_t policy_start_locked(float seconds, float hold_s, bool force, bool dry,
         s_req_seconds = seconds;
         s_req_hold = hold_s;
         s_req_dry = dry;
+        s_req_from_skill = from_skill;
+        s_skill_owned.store(from_skill, std::memory_order_release);
         // PREP from here: a load or a second start is refused until it ends.
         s_state = MPX_POLICY_PREP;
         s_st.state = MPX_POLICY_PREP;
@@ -3081,6 +3094,19 @@ extern "C" esp_err_t mpx_policy_start(float seconds, float hold_s, bool force, b
     const esp_err_t e = policy_start_locked(seconds, hold_s, force, dry, why, why_len);
     policy_unlock();
     return e;
+}
+
+extern "C" esp_err_t mpx_policy_start_from_skill(float seconds, float hold_s, char *why, int why_len)
+{
+    policy_lock();
+    const esp_err_t e = policy_start_locked(seconds, hold_s, false, false, why, why_len, true);
+    policy_unlock();
+    return e;
+}
+
+extern "C" bool mpx_policy_skill_active(void)
+{
+    return s_skill_owned.load(std::memory_order_acquire);
 }
 
 extern "C" void mpx_policy_set_keep_up(bool on)
@@ -3450,6 +3476,8 @@ extern "C" void mpx_policy_stop(const char *reason)
     if (s_req_start) {
         // Accepted but not begun: cancel it; nothing has moved.
         s_req_start = false;
+        s_req_from_skill = false;
+        s_skill_owned.store(false, std::memory_order_release);
         s_state = MPX_POLICY_IDLE;
         s_st.state = MPX_POLICY_IDLE;
         std::snprintf(s_st.last_stop, sizeof(s_st.last_stop), "%s (before it began)", reason ? reason : "stop");

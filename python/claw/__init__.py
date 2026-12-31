@@ -3,7 +3,7 @@
   fs.py        the robot's files (the ESP's LittleFS): fs/ in the app folder
   perms.py     asking the owner before a file is written or deleted
   mpxe.py      encrypted marketplace skills, registry.py what installed skills declare
-  sandbox.py   running a WebAssembly skill (ABI v9) in wasmtime
+  sandbox.py   running a WebAssembly skill (ABI v10) in wasmtime
   mcu.py       its robot calls, batched to sketch/skill_host.cpp
   lua_rt.py    the robot's Lua (Store deploy scripts, .lua moves, the agent)
   api.py       /v1/skills, /v1/fs, /v1/lua, /v1/agent/permissions

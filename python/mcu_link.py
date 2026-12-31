@@ -30,7 +30,7 @@ POLL_TTL = {"/v1/policy": 0.8, "/v1/robot/status": 0.5, "/v1/robot/battery": 2.0
 POLL_KEEP = ("/v1/robot/moves",)
 
 
-FW_EXPECTED = 6
+FW_EXPECTED = 7
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 

@@ -167,6 +167,8 @@ esp_err_t status_reply(httpd_req_t *req, const char *status, const char *error)
     cJSON_AddStringToObject(o, "state", mpx_policy_state_name(st.state));
     cJSON_AddStringToObject(o, "phase", phase_name(st.state));
     cJSON_AddBoolToObject(o, "active", st.state != MPX_POLICY_IDLE);
+    cJSON_AddBoolToObject(o, "rl_policy_running", st.state != MPX_POLICY_IDLE);
+    cJSON_AddBoolToObject(o, "stop_required", st.state != MPX_POLICY_IDLE);
     cJSON_AddBoolToObject(o, "loaded", loaded);
     cJSON_AddStringToObject(o, "name", st.name);
     cJSON_AddStringToObject(o, "robot", st.robot);

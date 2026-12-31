@@ -828,9 +828,9 @@ namespace host {
  * a skill the way master::begin() does, stops the gait where it is and tells
  * the master observer (voice off, ROS on the screen). The servos keep the
  * last pose they were sent until the host commands them. Reads the servo
- * gains (about 0.2 s) so end() can put them back.
+ * gains (about 0.2 s) so end() can put them back. `preserve_skill` (ABI v10 skill-started policy) leaves that skill running; others stop it.
  */
-bool begin();
+bool begin(bool preserve_skill = false);
 
 /**
  * Hand the robot back: the servo gains begin() read are written back (the

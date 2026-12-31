@@ -47,7 +47,7 @@
 #include "net_status.h"
 #include "qwiic.h"
 
-#define MPX_FW_VERSION 6       /* 6 = settings copy in the MCU flash, stands before Linux; 5 = firmware-dev port */
+#define MPX_FW_VERSION 7       /* 7 = ABI v10 skill RL policy ops (from_skill); 6 = settings copy in MCU flash */
 
 /* The Bridge to Linux. 460800, not the core's 115200: the face's GIFs and the
  * RL policy's observations need the room. The router on Linux must run at the

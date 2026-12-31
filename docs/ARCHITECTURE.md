@@ -106,6 +106,7 @@ compiles unchanged.
 | Display | `display_api.py` | `/v1/display`, GIF library and transfer |
 | RL networks | `policy_net.py`, `policies/*.mpxp` | numpy evaluation |
 | Wi-Fi | `tools/mpx_wifi.py`, `tools/mpx-wifi.service` | client and fallback AP |
+| Local name | `tools/setup_localname.sh`, `tools/mpx_localname.py` (`mpx-localname.service`), `tools/mpx_port80.py` (`mpx-port80.service`) | publishes `MP4-<last 3 MAC bytes>.local` via one persistent `avahi-publish-address` child and forwards TCP 80 -> `127.0.0.1:7000` in userspace (no NAT rules, works without kernel REDIRECT module); `setup_board.sh` step 4 installs it once and skips it when already active; screen label from `$APP/.mdns_name` |
 | Autostart | `tools/mpx_start.sh` | starts the app at boot |
 | Camera | `camera.py`, `web/src/unoq/camera_ui.js`, `tools/setup_camera.sh` | live view, picture settings, photos; the CAMERA0 device-tree fix |
 | Look at me | `face_track.py`, `face/` (YuNet, MIT) | the head follows the face it sees |
@@ -118,7 +119,7 @@ compiles unchanged.
 | Cloud identity | `identity.py`, `certs/` | the robot's ID from the MCU's hardware UID, enrollment, `/v1/gateway/config` |
 | Cloud chat | `cloud_chat.py`, `claw/hub.py` | the Pupper chat: the cloud gateway (encrypted websocket) or the Local brain |
 | Marketplace | `marketplace.py` | the Store's proxy (browse, buy, download) |
-| Skills | `claw/sandbox.py`, `claw/mcu.py`, `claw/mpxe.py`, `claw/registry.py`, `claw/perms.py` | runs WebAssembly skills (wasmtime, ABI v9); `.mpxe` decryption; permissions |
+| Skills | `claw/sandbox.py`, `claw/mcu.py`, `claw/mpxe.py`, `claw/registry.py`, `claw/perms.py` | runs WebAssembly skills (wasmtime, ABI v10 incl. `mpx_rl_*` policy control on MCU); libc builtins; `.mpxe` decryption; permissions |
 | Robot files, Lua | `claw/fs.py`, `claw/lua_rt.py`, `claw/api.py` | the ESP's LittleFS as `fs/`; Lua scripts (the Store's installs); `/v1/skills`, `/v1/fs`, `/v1/lua` |
 | Local brain | `claw/agent.py`, `claw/llm.py`, `claw/tools.py`, `claw/skills/` | ESP-Claw's agent: the model, the robot tools, the skill docs |
 | RL upload | `claw/rl_upload.py` | `mpx rl upload`: the uploaded walk "custom" |
@@ -172,7 +173,8 @@ it writes `web/dist/`, which is committed and copied to the board by `setup_boar
 no Node. Do not edit `web/dist/` by hand. Current base: `pwa-claw` at `a2eb0eb` (ESP `firmware-dev` tip, merged 3-way from `415600e`).
 
 4Q adaptations for the merged PWA (`a2eb0eb`):
-- `/v1/skills/registry` reports `abi_version` (9, `claw/sandbox.py` `ABI_VERSION`), so `skillCompatibility.js` runs ABI <= 9 skills and gates ABI 10 skills with a clear message. `skills.status()` (`/v1/skills/status`) reports `infinite_skill_running` (running `behaviour` skill) and `rl_policy_running` (`policy_net.running`) for `GlobalStopFab.svelte` + `stopActions.js`.
+- `/v1/skills/registry` reports `abi_version` (10, `claw/sandbox.py` `ABI_VERSION`) and per-skill `abi`/`compatible`/`timeout_ms`, so `skillCompatibility.js` runs ABI <= 10 skills and gates newer-ABI skills with a clear message. Manifest `timeout_ms` overrides the 60 s watchdog (`0` = unlimited, legacy `behaviour: true` default). `skills.status()` (`/v1/skills/status`) reports `infinite_skill_running` (`timeout_ms == 0` running skill), `rl_policy_running` (`policy_net.running`) and `stop_required` for `GlobalStopFab.svelte` + `stopActions.js`.
+- **WASM ABI v10**: `mpx_rl_select`/`start`/`cmd`/`stop`/`status` (`sandbox.py` → `mcu.py` ops 65-69 → `sketch/skill_host.cpp` on MCU) call `mpx_policy_*` directly on the MCU. `skill_host.cpp` calls `mpx_policy_start_from_skill` (`from_skill` flag in `policy_run.cpp`/`mpx_policy.h` and `robot::host::begin(preserve_skill=true)` in `robot.cpp`), sets `deadman_ms=0` for local skill runs, and `end_run` calls `stop_skill_policy()` before restoring gains so any policy started by the skill stops on return, stop, trap, or MCU deadman. MCU `MPX_FW_VERSION` = 7 (`mcu_link.FW_EXPECTED` = 7). Also provides C library builtins (`strlen`, `memcpy`, `memmove`, `memset`, `memcmp`, `strcmp`, `strncmp`, `strcpy`, `strncpy`) that clang emits and ESP's WAMR provides natively.
 - `/v1/policy/store_install` is not served (404): `rlStore.js` falls back to browser download through `/v1/marketplace/skills/{id}/versions/{v}/artifact`, pure-JS SHA-256 check (`sha256.js`, works on plain HTTP), and `/v1/policy/upload` (`claw/rl_upload.py`).
 - `/v1/voice` (custom ESP voice gateway) stays 404: `AISettings.svelte` hides that card by design (`/v1/voice/status` etc. from `voice.py` are unaffected).
 

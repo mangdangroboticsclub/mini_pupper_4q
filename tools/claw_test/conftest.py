@@ -108,4 +108,4 @@ class Settings(dict):
 
 @pytest.fixture
 def wasm():
-    return {k: open(os.path.join(BUILD, "%s.wasm" % k), "rb").read() for k in "abcd"}
+    return {k: open(os.path.join(BUILD, "%s.wasm" % k), "rb").read() for k in "abcde"}

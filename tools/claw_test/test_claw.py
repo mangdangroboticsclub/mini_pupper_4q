@@ -120,7 +120,7 @@ def test_abi_values_seen_by_skill(tmp_path, emu, wasm):
     assert ctx.skills.start("/abitest.wasm", "abitest", "n=3;speed=0.5") is None
     wait_done(ctx)
     text = [m.split(": ", 1)[1] for m in printed if m.startswith("skill 'abitest': ")]
-    want = ["abi=9", "n=3", "speed100=50", "missing=42", "badgait=-1", "imu_rc=0", "az100=98", "height=70",
+    want = ["abi=10", "n=3", "speed100=50", "missing=42", "badgait=-1", "imu_rc=0", "az100=98", "height=70",
             "init", "t3=33", "tc5=35", "stage_unlocked=-2", "lock=0", "write_all=0", "read_all=0",
             "rd0x100=13816", "rd47=512", "gain=0", "take_joints=0", "ik_busy=-7", "pose_busy=-7", "blit=0",
             "emotion_bad=-1", "fs_w=0", "fs_r=3", "ticks=5", "stop_reason=0"]
@@ -522,8 +522,137 @@ def test_global_stop_status_flags_and_abi_version(tmp_path, emu, wasm):
     assert st["rl_policy_running"] is True and st["infinite_skill_running"] is False
     ctx.skills.rl_running = lambda: False
 
-    ctx.skills._run = SimpleNamespace(name="spinner", infinite=True)
+    ctx.skills._run = SimpleNamespace(name="spinner", timeout_ms=0)
     st = c.get("/v1/skills/status").json()
-    assert st["running"] is True and st["infinite_skill_running"] is True and st["rl_policy_running"] is False
+    assert st["running"] is True and st["infinite_skill_running"] is True and st["rl_policy_running"] is False and st["stop_required"] is True
     ctx.skills._run = None
     assert c.get("/v1/skills/status").json()["infinite_skill_running"] is False
+
+# ── ABI v10 RL policy control + teardown policy stop + libc builtins + registry metadata ──
+def test_abi10_rl_control_and_teardown_stops_skill_policy(tmp_path, emu, wasm):
+    settings = Settings(allow_writes=True)
+    app, ctx = make_app(tmp_path, emu, settings=settings)
+    install(ctx, "/rl10test.wasm", wasm["e"])
+    c = TestClient(app)
+
+    reg = {e["file"]: e for e in c.get("/v1/skills/registry").json()["skills"]}["/rl10test.wasm"]
+    assert reg["abi"] == 10 and reg["compatible"] is True and reg["timeout_ms"] == 60000
+
+    printed = []
+    ctx.skills.log = lambda m: printed.append(m)
+    assert ctx.skills.start("/rl10test.wasm", "rl10test", "do_stop=0") is None
+    wait_done(ctx)
+    assert ctx.skills.last_result == 0, ctx.skills.last_error
+    text = [m.split(": ", 1)[1] for m in printed if m.startswith("skill 'rl10test': ")]
+    assert text == ["abi=10", "cmd_idle=-6", "sel_nope=-1", "sel_empty=-1", "sel=0",
+                    "start=0", "start_twice=-6", "status_after_refused=0",
+                    "start_again=0", "status=4", "cmd=0"], text
+    log = emu.log()
+    assert "pol_deadman 0" in log and "pol_start_from_skill 0.00 1.50" in log
+    assert "pol_cmd 0.20 0.00 0.10" in log
+    # Teardown stopped the skill-owned policy before releasing the skill bus
+    assert "pol_stop the owning WASM skill ended" in log
+    assert log.index("pol_stop the owning WASM skill ended") < log.index("release_bus")
+    assert "pol_policy_still_on" not in log
+
+    # Explicit mpx_rl_stop() inside skill: policy already stopped, teardown does not double-stop it
+    printed.clear()
+    assert ctx.skills.start("/rl10test.wasm", "rl10test", "do_stop=1") is None
+    wait_done(ctx)
+    assert ctx.skills.last_result == 0
+    text = [m.split(": ", 1)[1] for m in printed if m.startswith("skill 'rl10test': ")]
+    assert text[-2:] == ["stop_ret=0", "status_after_stop=0"], text
+    log2 = emu.log()
+    assert "pol_stop stopped by the WASM skill" in log2
+    assert "pol_stop the owning WASM skill ended" not in log2
+
+
+def test_registry_timeout_and_abi_compatibility(tmp_path, emu, wasm):
+    from claw.registry import parse_manifest, DEFAULT_TIMEOUT_MS
+    def mod_with_manifest(m):
+        import json
+        body = json.dumps(m).encode()
+        name = b"mpx"
+        sec_payload = bytes([len(name)]) + name + body
+        def uleb(n):
+            out = bytearray()
+            while True:
+                b = n & 0x7f; n >>= 7
+                out.append(b | (0x80 if n else 0))
+                if not n:
+                    return bytes(out)
+        sec = bytes([0]) + uleb(len(sec_payload)) + sec_payload
+        return b"\x00asm\x01\x00\x00\x00" + sec
+
+    e = {"slug": "t", "abi": 0, "behaviour": False}
+    assert parse_manifest(mod_with_manifest({"abi": 10}), e)
+    assert e["timeout_ms"] == DEFAULT_TIMEOUT_MS and e["abi"] == 10
+
+    e2 = {"slug": "t2", "abi": 0, "behaviour": True}
+    parse_manifest(mod_with_manifest({"behaviour": True, "abi": 11}), e2)
+    assert e2["timeout_ms"] == 0 and e2["abi"] == 11
+
+    e3 = {"slug": "t3", "abi": 0, "behaviour": True}
+    parse_manifest(mod_with_manifest({"behaviour": True, "timeout_ms": 2500, "abi": -2}), e3)
+    assert e3["timeout_ms"] == 2500 and e3["abi"] == 0
+
+    app, ctx = make_app(tmp_path, emu)
+    ctx.fs.write("/abi11.wasm", mod_with_manifest({"abi": 11, "timeout_ms": 0}))
+    ctx.registry.rescan()
+    j = TestClient(app).get("/v1/skills/registry").json()
+    assert j["abi_version"] == 10
+    by = {x["file"]: x for x in j["skills"]}
+    assert by["/abi11.wasm"]["compatible"] is False and by["/abi11.wasm"]["valid"] is True
+    assert by["/abi11.wasm"]["timeout_ms"] == 0
+
+
+def test_libc_builtins_via_wasmtime():
+    import wasmtime
+    m = _load_sandbox()
+    wat = r"""
+    (module
+      (import "env" "strlen" (func $strlen (param i32) (result i32)))
+      (import "env" "memcpy" (func $memcpy (param i32 i32 i32) (result i32)))
+      (import "env" "memset" (func $memset (param i32 i32 i32) (result i32)))
+      (import "env" "strcmp" (func $strcmp (param i32 i32) (result i32)))
+      (import "env" "strncmp" (func $strncmp (param i32 i32 i32) (result i32)))
+      (import "env" "memcmp" (func $memcmp (param i32 i32 i32) (result i32)))
+      (import "env" "strncpy" (func $strncpy (param i32 i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 64) "hello\00")
+      (data (i32.const 128) "hello\00")
+      (data (i32.const 256) "hello world\00")
+      (func (export "t_strlen") (result i32) i32.const 64 call $strlen)
+      (func (export "t_memcpy") (result i32) i32.const 200 i32.const 64 i32.const 6 call $memcpy)
+      (func (export "t_memset") (result i32) i32.const 210 i32.const 65 i32.const 3 call $memset)
+      (func (export "t_strcmp") (result i32) i32.const 64 i32.const 128 call $strcmp)
+      (func (export "t_strncmp") (result i32) i32.const 64 i32.const 256 i32.const 5 call $strncmp)
+      (func (export "t_memcmp") (result i32) i32.const 64 i32.const 128 i32.const 5 call $memcmp)
+      (func (export "t_strncpy") (result i32) i32.const 300 i32.const 64 i32.const 8 call $strncpy)
+    )
+    """
+    from types import SimpleNamespace
+    import wasmtime as wt
+    engine = wt.Engine()
+    linker = wt.Linker(engine)
+    fake_run = SimpleNamespace(check=lambda: False, output=[], cancel=lambda: None, mem=None, mcu=None)
+    fake_runner = SimpleNamespace(log=lambda m: None)
+    m._define_host(linker, fake_run, fake_runner)
+    st = wt.Store(engine)
+    inst = linker.instantiate(st, wt.Module(engine, wt.wat2wasm(wat)))
+    ex = inst.exports(st)
+    mem = ex["memory"]
+    assert ex["t_strlen"](st) == 5
+    assert ex["t_memcpy"](st) == 200 and bytes(mem.read(st, 200, 206)) == b"hello\0"
+    assert ex["t_memset"](st) == 210 and bytes(mem.read(st, 210, 213)) == b"AAA"
+    assert ex["t_strcmp"](st) == 0 and ex["t_strncmp"](st) == 0 and ex["t_memcmp"](st) == 0
+    assert ex["t_strncpy"](st) == 300 and bytes(mem.read(st, 300, 308)) == b"hello\x00\x00\x00"
+    assert bytes(mem.read(st, 308, 309)) == b"\x00"
+
+
+def _load_sandbox():
+    import sys
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "python"))
+    import claw.sandbox as sb
+    return sb
+

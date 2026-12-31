@@ -2200,7 +2200,7 @@ bool  s_host_gains_saved = false;
 
 namespace host {
 
-bool begin()
+bool begin(bool preserve_skill)
 {
     if (s_host) return true;
     if (s_master) {
@@ -2215,7 +2215,7 @@ bool begin()
         ESP_LOGW(TAG, "RL host taking the servo bus from %s",
                  s_bus_owner == BUS_STUDIO ? "Servo Studio" : "a skill");
     }
-    if (::skill_is_running()) {
+    if (::skill_is_running() && !preserve_skill) {
         ESP_LOGW(TAG, "RL host taking control - stopping the running skill");
         ::skill_request_stop();
     }

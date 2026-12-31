@@ -88,6 +88,11 @@ OPS = {
     "disp_brightness":  (62, "b",       "b"),
     "disp_blit":        (63, "hhhhB",   "b"),     # B: raw bytes to the end of this op (w*h*2)
     "control":          (64, "b",       "b"),
+    "rl_select":        (65, "s",       "b"),
+    "rl_start":         (66, "ff",      "b"),
+    "rl_cmd":           (67, "fff",     "b"),
+    "rl_stop":          (68, "",        "b"),
+    "rl_status":        (69, "",        "i"),
 }
 
 READ_KINDS = {"position": 0, "angle_cdeg": 1, "speed": 2, "load": 3, "voltage": 4,

@@ -1,4 +1,4 @@
-"""claw/sandbox.py -- running a WebAssembly robot skill on the UNO Q (ABI v9).
+"""claw/sandbox.py -- running a WebAssembly robot skill on the UNO Q (ABI v10).
 
 The ESP runs a skill in WAMR on the robot (main/wasm/wasm_sandbox.cc) with the
 host functions of main/sdk/wasm_host_functions.cc. Here the module runs on Linux
@@ -7,7 +7,7 @@ return codes and lifecycle:
 
   on_start()  then, if it called mpx_tick_every(), on_tick(period) at that period
   on_stop(reason)  0 returned, 1 trapped, 3 cancelled (stop or the watchdog)
-  a 60 s watchdog (time spent waiting for the owner's permission is added back)
+  a 60 s default watchdog (manifest timeout_ms overrides it, 0 = no total limit; permission wait time is added back)
   one skill at a time; parameters "name=value;name=value"; per-run clock
 
 What moves the robot goes to sketch/skill_host.cpp (claw/mcu.py): writes are
@@ -29,7 +29,7 @@ import wasmtime
 from claw import mpxe
 from claw.mcu import McuError, SkillMcu, READ_KINDS
 
-ABI_VERSION = 9
+ABI_VERSION = 10
 
 MPX_OK, MPX_ERR_ARG, MPX_ERR_NOT_LOCKED, MPX_ERR_NO_REPLY = 0, -1, -2, -3
 MPX_ERR_READONLY, MPX_ERR_CANCELLED, MPX_ERR_STATE, MPX_ERR_BUSY = -4, -5, -6, -7
@@ -83,6 +83,7 @@ class _Run:
         self.control = CTRL_NONE
         self.locked = False
         self.start = time.monotonic()
+        self.timeout_ms = WATCHDOG_MS
         self.extra_ms = 0
         self.trace = []
         self.output = []
@@ -143,8 +144,6 @@ class SkillRunner:
         self.busy = busy or (lambda: None)
         self.audio_play = audio_play
         self.rl_running = rl_running or (lambda: False)
-        self.engine_cfg = wasmtime.Config()
-        self.engine_cfg.epoch_interruption = True
         self._lock = threading.Lock()
         self._run = None
         self._thread = None
@@ -177,11 +176,14 @@ class SkillRunner:
             rl = bool(self.rl_running())
         except Exception:
             rl = False
+        infinite = bool(r is not None and r.timeout_ms == 0)
         j = {"running": r is not None,
-             "infinite_skill_running": bool(r is not None and r.infinite),
-             "rl_policy_running": rl}
+             "infinite_skill_running": infinite,
+             "rl_policy_running": rl,
+             "stop_required": infinite or rl}
         if r is not None:
             j["name"] = r.name
+            j["timeout_ms"] = int(r.timeout_ms)
         if r is None and self.last_result >= 0:
             j["result"] = ("stopped" if self.last_stopped else
                            "succeeded" if self.last_result == R_SUCCESS else "failed")
@@ -235,7 +237,7 @@ class SkillRunner:
             if not (path.endswith(".wasm") or path.endswith(".mpxe")):
                 return 400, "only .wasm and .mpxe files run as skills"
             run = _Run(self, path, name, params)
-            run.infinite = bool(e and e.get("behaviour"))
+            run.timeout_ms = int(e.get("timeout_ms", 0 if e.get("behaviour") else WATCHDOG_MS)) if e else WATCHDOG_MS
             try:
                 rc = run.mcu.call("begin")
             except McuError as ex:
@@ -278,14 +280,16 @@ class SkillRunner:
         watchdog_fired = [False]
 
         def watchdog():
-            budget = WATCHDOG_MS
+            budget = run.timeout_ms
+            if budget <= 0:
+                return                      # manifest timeout_ms = 0: no total watchdog
             while not run.finished.wait(0.05):
                 if run.extra_ms:
                     budget += run.extra_ms
                     run.extra_ms = 0
                 if (time.monotonic() - run.start) * 1000 > budget:
                     watchdog_fired[0] = True
-                    self.log("skill '%s' exceeded the %d s watchdog: stopping it" % (run.name, WATCHDOG_MS // 1000))
+                    self.log("skill '%s' exceeded the %d s watchdog: stopping it" % (run.name, budget // 1000))
                     run.cancel()
                     return
 
@@ -329,7 +333,9 @@ class SkillRunner:
         except (mpxe.MpxeError, ValueError) as ex:
             self.last_error = str(ex)
             return R_LOAD
-        engine = wasmtime.Engine(self.engine_cfg)
+        cfg = wasmtime.Config()
+        cfg.epoch_interruption = True
+        engine = wasmtime.Engine(cfg)   # Engine takes ownership of its Config: fresh config per run
         run.engine = engine
         try:
             module = wasmtime.Module(engine, bytes(wasm))
@@ -498,6 +504,119 @@ def _define_host(linker, run, runner):
 
     # ── ABI / SDK ──
     host("mpx_abi_version", "()i")(lambda c: ABI_VERSION)
+
+    # C library builtins that clang emits as `env` imports (ESP's WAMR provides these automatically).
+    # Bounds-checked against linear memory; memcpy/memmove share memmove semantics.
+    def _str_len(c, p, cap=65536):
+        m = mem(c)
+        if m is None or p <= 0 or p >= m.data_len(c):
+            return None
+        n, size = 0, m.data_len(c)
+        while n < cap:
+            step = min(256, cap - n, size - (p + n))
+            if step <= 0:
+                break
+            chunk = bytes(m.read(c, p + n, p + n + step))
+            if not chunk:
+                break
+            z = chunk.find(0)
+            if z >= 0:
+                return n + z
+            n += len(chunk)
+            if p + n >= size:
+                break
+        return n
+
+    @host("strlen", "(i)i")
+    def _libc_strlen(c, p):
+        n = _str_len(c, p)
+        return n if n is not None else 0
+
+    @host("memcpy", "(iii)i")
+    def _libc_memcpy(c, dst, src, n):
+        if n <= 0:
+            return dst
+        b = rd(c, src, min(n, 16 * 1024 * 1024))
+        if b is not None:
+            wr(c, dst, b)
+        return dst
+
+    host("memmove", "(iii)i")(table["memcpy"][1])
+
+    @host("memset", "(iii)i")
+    def _libc_memset(c, dst, val, n):
+        n = max(0, min(n, 16 * 1024 * 1024))
+        pos = 0
+        byte = bytes([val & 0xFF]) * 65536
+        while pos < n:
+            chunk = byte if n - pos >= 65536 else byte[:n - pos]
+            if not wr(c, dst + pos, chunk):
+                break
+            pos += len(chunk)
+        return dst
+
+    @host("memcmp", "(iii)i")
+    def _libc_memcmp(c, a, b, n):
+        n = max(0, min(n, 16 * 1024 * 1024))
+        pos = 0
+        while pos < n:
+            k = min(4096, n - pos)
+            ba, bb = rd(c, a + pos, k), rd(c, b + pos, k)
+            if ba is None or bb is None:
+                return -1
+            if ba != bb:
+                for x, y in zip(ba, bb):
+                    if x != y:
+                        return x - y
+            pos += k
+        return 0
+
+    @host("strcmp", "(ii)i")
+    def _libc_strcmp(c, a, b):
+        na, nb = _str_len(c, a), _str_len(c, b)
+        if na is None or nb is None:
+            return 0
+        ra, rb = rd(c, a, na), rd(c, b, nb)
+        if ra == rb:
+            return 0
+        for x, y in zip(ra, rb):
+            if x != y:
+                return x - y
+        return (na - nb) if len(ra) == na and len(rb) == nb else 0
+
+    @host("strncmp", "(iii)i")
+    def _libc_strncmp(c, a, b, n):
+        if n <= 0:
+            return 0
+        na, nb = _str_len(c, a, n), _str_len(c, b, n)
+        la = min(n, na) if na is not None else 0
+        lb = min(n, nb) if nb is not None else 0
+        ra, rb = rd(c, a, la) or b"", rd(c, b, lb) or b""
+        for i in range(min(len(ra), len(rb))):
+            if ra[i] != rb[i]:
+                return ra[i] - rb[i]
+        return 0 if (len(ra) == len(rb) and la == lb) else (1 if len(ra) > len(rb) else -1)
+
+    @host("strcpy", "(ii)i")
+    def _libc_strcpy(c, dst, src):
+        n = _str_len(c, src)
+        b = rd(c, src, n + 1) if n is not None else None
+        if b is not None:
+            wr(c, dst, b)
+        return dst
+
+    @host("strncpy", "(iii)i")
+    def _libc_strncpy(c, dst, src, n):
+        n = max(0, min(n, 16 * 1024 * 1024))
+        if n == 0:
+            return dst
+        sl = _str_len(c, src, n)
+        cnt = min(n, sl) if sl is not None else n
+        b = rd(c, src, cnt)
+        if b is not None:
+            pad = b"\0" * (n - len(b))
+            wr(c, dst, b + pad)
+        return dst
 
     @host("print", "($i)i")
     def _print(c, ptr, n):
@@ -1078,6 +1197,33 @@ def _define_host(linker, run, runner):
 
     host("mpx_http_get", "($ii)i")(lambda c, u, r, cap: http(c, "GET", u, 0, r, cap))
     host("mpx_http_post", "($$ii)i")(lambda c, u, b, r, cap: http(c, "POST", u, b, r, cap))
+
+    # ── ABI v10: on-device RL policy control (runs on the MCU policy runner via skill_host opcodes) ──
+    # Policy started with mpx_rl_start is marked skill-owned on the MCU and stopped in skill teardown
+    # (end_run -> stop_skill_policy), before servo gains are restored and the skill bus is released.
+
+    @host("mpx_rl_select", "($)i")
+    def _rl_select(c, p):
+        if run.check():
+            return MPX_ERR_CANCELLED
+        s = cstr(c, p, 48)
+        return mcu.call("rl_select", s) if s else MPX_ERR_ARG
+
+    @host("mpx_rl_start", "(ff)i")
+    def _rl_start(c, seconds, hold_s):
+        if run.check():
+            return MPX_ERR_CANCELLED
+        return mcu.call("rl_start", seconds, hold_s)
+
+    @host("mpx_rl_cmd", "(fff)i")
+    def _rl_cmd(c, vx, vy, wz):
+        if run.check():
+            return MPX_ERR_CANCELLED
+        return mcu.call("rl_cmd", vx, vy, wz)
+
+    # stop and status are never skipped on cancel: teardown and on_stop use them to unwind.
+    host("mpx_rl_stop", "()i")(lambda c: mcu.call("rl_stop"))
+    host("mpx_rl_status", "()i")(lambda c: mcu.call("rl_status"))
 
     # ── robot state ──
     @host("robot_get_config", "(i)i")

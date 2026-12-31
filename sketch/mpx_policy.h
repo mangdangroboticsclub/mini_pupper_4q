@@ -105,6 +105,12 @@ esp_err_t mpx_policy_init(void);
  */
 esp_err_t mpx_policy_start(float seconds, float hold_s, bool force, bool dry, char *why, int why_len);
 
+/** Start from the currently executing WASM skill (ABI v10). The runner may coexist with that
+ * skill, and skill teardown stops the policy. No force/dry overrides are exposed to skills. */
+esp_err_t mpx_policy_start_from_skill(float seconds, float hold_s, char *why, int why_len);
+/** Whether the current/queued run belongs to a WASM skill. */
+bool mpx_policy_skill_active(void);
+
 /**
  * "Never stays down": with `on`, a walk started from now on that falls (tilt
  * over the walk policy's limit) runs the get-up policy instead of going limp,

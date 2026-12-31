@@ -10,6 +10,7 @@
 #include "mpx_robot.h"
 #include "cap_display.h"
 #include "battery.h"
+#include "mpx_policy.h"
 extern "C" {
 #include "driver_board.h"
 }
@@ -124,4 +125,42 @@ void flush() { L("flush"); }
 ImuData imu_read() { ImuData d; d.ax = 0.1f; d.ay = 0.2f; d.az = 0.98f; d.gx = 1; d.gy = 2; d.gz = 3; return d; }
 void imu_print() { L("imu_print"); }
 void joy_input(float f, float s, float t) { L("joy %.2f %.2f %.2f", f, s, t); }
+}
+
+static mpx_policy_state_t g_pol_state = MPX_POLICY_IDLE;
+static bool g_pol_skill = false;
+static uint32_t g_pol_deadman = 999999;
+static char g_pol_name[48] = "walk";
+static float g_pol_v[3] = {0, 0, 0};
+extern "C" {
+esp_err_t mpx_policy_init(void) { L("pol_init"); return ESP_OK; }
+esp_err_t mpx_policy_select(const char *id, char *why, int why_len) {
+    if (!id || !strcmp(id, "nope") || !*id) {
+        snprintf(why, why_len, "unknown policy");
+        L("pol_select_fail %s", id ? id : "");
+        return ESP_ERR_NOT_FOUND;
+    }
+    snprintf(g_pol_name, sizeof g_pol_name, "%s", id);
+    L("pol_select %s", id);
+    return ESP_OK;
+}
+void mpx_policy_set_deadman_ms(uint32_t ms) { g_pol_deadman = ms; L("pol_deadman %u", ms); }
+esp_err_t mpx_policy_start_from_skill(float seconds, float hold_s, char *why, int why_len) {
+    if (g_pol_state != MPX_POLICY_IDLE) { snprintf(why, why_len, "busy"); return ESP_ERR_INVALID_STATE; }
+    g_pol_state = MPX_POLICY_RUN; g_pol_skill = true;
+    g_pol_v[0] = g_pol_v[1] = g_pol_v[2] = 0.0f;
+    L("pol_start_from_skill %.2f %.2f", (double)seconds, (double)hold_s);
+    return ESP_OK;
+}
+void mpx_policy_set_cmd(float vx, float vy, float wz) { g_pol_v[0]=vx; g_pol_v[1]=vy; g_pol_v[2]=wz; L("pol_cmd %.2f %.2f %.2f", (double)vx, (double)vy, (double)wz); }
+void mpx_policy_keepalive(void) { L("pol_keepalive"); }
+void mpx_policy_stop(const char *reason) { L("pol_stop %s", reason ? reason : ""); g_pol_state = MPX_POLICY_IDLE; g_pol_skill = false; }
+bool mpx_policy_skill_active(void) { return g_pol_skill; }
+bool mpx_policy_active(void) { return g_pol_state != MPX_POLICY_IDLE; }
+void mpx_policy_get_status(mpx_policy_status_t *out) { memset(out, 0, sizeof *out); out->state = g_pol_state; snprintf(out->name, sizeof out->name, "%s", g_pol_name); }
+}
+extern "C" {
+static int64_t g_fake_time_us = 1000000;
+int64_t esp_timer_get_time(void) { return g_fake_time_us; }
+void vTaskDelay(TickType_t ticks) { g_fake_time_us += (int64_t)ticks * 1000; }
 }
